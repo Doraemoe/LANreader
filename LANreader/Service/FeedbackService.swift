@@ -209,7 +209,7 @@ public enum FeedbackEnvironment {
     }
 
     public static func makeGitHubIssueURL(
-        category: FeedbackCategory,
+        category: FeedbackCategory?,
         title: String,
         description: String,
         metadata: FeedbackMetadata
@@ -217,14 +217,21 @@ public enum FeedbackEnvironment {
         var components = URLComponents(string: repositoryIssuesURL)!
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = category == .bug ? "[Bug]" : "[Feature]"
 
-        var queryItems: [URLQueryItem] = [
-            URLQueryItem(name: "labels", value: category == .bug ? "bug" : "enhancement")
-        ]
+        var queryItems: [URLQueryItem] = []
+        if let category {
+            queryItems.append(
+                URLQueryItem(name: "labels", value: category == .bug ? "bug" : "enhancement")
+            )
+        }
 
         if !trimmedTitle.isEmpty {
-            queryItems.append(URLQueryItem(name: "title", value: "\(prefix) \(trimmedTitle)"))
+            let formattedTitle = if let category {
+                "\(category == .bug ? "[Bug]" : "[Feature]") \(trimmedTitle)"
+            } else {
+                trimmedTitle
+            }
+            queryItems.append(URLQueryItem(name: "title", value: formattedTitle))
         }
 
         var bodySections: [String] = []
@@ -242,7 +249,7 @@ public enum FeedbackEnvironment {
             queryItems.append(URLQueryItem(name: "body", value: bodySections.joined(separator: "\n\n")))
         }
 
-        components.queryItems = queryItems
+        components.queryItems = queryItems.isEmpty ? nil : queryItems
         return components.url ?? URL(string: repositoryIssuesURL)!
     }
 

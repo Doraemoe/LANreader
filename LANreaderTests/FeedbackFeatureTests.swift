@@ -43,7 +43,12 @@ final class FeedbackFeatureTests: LANreaderTestCase {
         let url = try? XCTUnwrap(openedURLs.urls.first)
         XCTAssertEqual(url?.host, "github.com")
         XCTAssertEqual(url?.path, "/Doraemoe/LANreader/issues/new")
-        XCTAssertTrue(url?.absoluteString.contains("Mac15,3") ?? false)
+        let components = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        let query = Dictionary(
+            uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertNil(query["labels"])
+        XCTAssertTrue(query["body"]?.contains("Mac15,3") ?? false)
     }
 
     func testValidationRejectsShortTitleAndDescription() async {

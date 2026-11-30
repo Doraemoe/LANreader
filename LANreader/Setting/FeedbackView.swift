@@ -102,7 +102,7 @@ import UIKit
                 return .none
             case .openGitHubFallbackTapped:
                 let url = FeedbackEnvironment.makeGitHubIssueURL(
-                    category: state.category,
+                    category: state.isAppAttestSupported ? state.category : nil,
                     title: state.title,
                     description: state.description,
                     metadata: state.metadata
@@ -323,7 +323,10 @@ struct FeedbackView: View {
 
     @ViewBuilder
     private var unsupportedSections: some View {
-        Section(header: Text("feedback.unsupported.title")) {
+        Section(
+            header: Text("feedback.unsupported.title"),
+            footer: Text("feedback.privacy.notice")
+        ) {
             Text("feedback.unsupported.message")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

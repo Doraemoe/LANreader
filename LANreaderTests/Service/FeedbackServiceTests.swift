@@ -266,6 +266,22 @@ final class FeedbackServiceTests: LANreaderTestCase {
         XCTAssertTrue(body.contains("Allow bookmarking chapters locally."))
         XCTAssertTrue(body.contains("3.11.9 (303)"))
         XCTAssertTrue(body.contains("LANraragi Server: 0.9.80"))
+
+        let uncategorizedURL = FeedbackEnvironment.makeGitHubIssueURL(
+            category: nil,
+            title: "Plain title",
+            description: "",
+            metadata: metadata
+        )
+        let uncategorizedComponents = try XCTUnwrap(
+            URLComponents(url: uncategorizedURL, resolvingAgainstBaseURL: false)
+        )
+        let uncategorizedItems = Dictionary(
+            uniqueKeysWithValues: (uncategorizedComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertNil(uncategorizedItems["labels"])
+        XCTAssertEqual(uncategorizedItems["title"], "Plain title")
+        XCTAssertTrue(uncategorizedItems["body"]?.contains("3.11.9 (303)") ?? false)
     }
 
     func testLANraragiServiceVerifyClientStoresServerVersion() async throws {
