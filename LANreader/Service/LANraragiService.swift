@@ -47,6 +47,7 @@ actor LANraragiService {
     private(set) var useNewAPI: Bool = true
     private(set) var supportsStamps: Bool?
     private(set) var supportsChapterMutations: Bool?
+    private(set) var serverVersion: String?
 
     init(backgroundSessionConfiguration: URLSessionConfiguration? = nil) {
         self.backgroundSessionConfiguration = backgroundSessionConfiguration
@@ -116,6 +117,7 @@ actor LANraragiService {
     }
 
     func updateServerCapabilities(serverVersion: String) {
+        self.serverVersion = serverVersion
         self.useNewAPI = Self.compareVersions(serverVersion, isAtLeast: Self.newAPIMinVersion)
         self.supportsStamps = Self.compareVersions(serverVersion, isAtLeast: Self.stampsMinVersion)
         self.supportsChapterMutations = self.useNewAPI

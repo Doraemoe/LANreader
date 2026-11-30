@@ -9,6 +9,7 @@ import SwiftUI
         case upload(UploadFeature)
         case translation(TranslationConfigFeature)
         case support(SupportFeature)
+        case feedback(FeedbackFeature)
         case log(LogFeature)
     }
 
@@ -29,6 +30,7 @@ import SwiftUI
         case uploadTapped
         case translationTapped
         case supportTapped
+        case feedbackTapped
         case logTapped
     }
 
@@ -58,6 +60,9 @@ import SwiftUI
                 return .none
             case .supportTapped:
                 state.path.append(.support(SupportFeature.State()))
+                return .none
+            case .feedbackTapped:
+                state.path.append(.feedback(FeedbackFeature.State()))
                 return .none
             case .logTapped:
                 state.path.append(.log(LogFeature.State()))
@@ -104,6 +109,7 @@ struct SettingsView: View {
             Section(header: Text("settings.support")) {
                 SupportSettings(
                     onSupportTap: { store.send(.supportTapped) },
+                    onFeedbackTap: { store.send(.feedbackTapped) },
                     onLogTap: { store.send(.logTapped) }
                 )
             }
@@ -178,6 +184,11 @@ func makeSettingsNavigationController(store: StoreOf<SettingsFeature>) -> Naviga
                 SettingsHostingController(
                     rootView: SupportView(store: store),
                     title: String(localized: "settings.support")
+                )
+            case let .feedback(store):
+                SettingsHostingController(
+                    rootView: FeedbackView(store: store),
+                    title: String(localized: "settings.support.reportIssue")
                 )
             case let .log(store):
                 SettingsHostingController(rootView: LogView(store: store))
