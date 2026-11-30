@@ -32,28 +32,30 @@ struct LogView: View {
     var body: some View {
         SelectableLogTextView(attributedLog: LogTextRenderer.attributedLog(from: store.log))
             .ignoresSafeArea(.keyboard, edges: .bottom)
-        .background(Color(.systemGroupedBackground))
-        .onAppear(perform: {
-            do {
-                let logFileURL = try FileManager.default
-                    .url(
-                        for: .applicationSupportDirectory,
-                        in: .userDomainMask,
-                        appropriateFor: nil,
-                        create: true
-                    )
-                    .appendingPathComponent("app.log")
-                let log = try String(contentsOf: logFileURL, encoding: .utf8)
-                store.send(.setLog(log))
-            } catch {
-                store.send(.setLog("error reading log"))
+            .background(Color(.systemGroupedBackground))
+            .task {
+                do {
+                    let log = try await Task.detached(priority: .userInitiated) {
+                        try LogStorage.readCombinedLog()
+                    }.value
+                    store.send(.setLog(log))
+                } catch {
+                    store.send(.setLog("error reading log"))
+                }
             }
-        })
     }
 }
 
 private struct SelectableLogTextView: UIViewRepresentable {
     let attributedLog: NSAttributedString
+
+    final class Coordinator {
+        var didScrollToBottom = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> UITextView {
         let textView = UITextView()
@@ -70,6 +72,13 @@ private struct SelectableLogTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: UITextView, context: Context) {
         textView.attributedText = attributedLog
+        if !context.coordinator.didScrollToBottom, attributedLog.length > 0 {
+            context.coordinator.didScrollToBottom = true
+            let bottom = NSRange(location: max(attributedLog.length - 1, 0), length: 1)
+            DispatchQueue.main.async {
+                textView.scrollRangeToVisible(bottom)
+            }
+        }
     }
 }
 
