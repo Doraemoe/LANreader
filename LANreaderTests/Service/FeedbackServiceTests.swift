@@ -327,24 +327,44 @@ final class FeedbackServiceTests: LANreaderTestCase {
             locale: "ja_JP"
         )
         let longTitle = String(repeating: "あ", count: 2000)
-        let url = FeedbackEnvironment.makeGitHubIssueURL(
+        let shortDescURL = FeedbackEnvironment.makeGitHubIssueURL(
             category: .feature,
             title: longTitle,
             description: "Extra context",
             metadata: metadata
         )
 
-        XCTAssertLessThanOrEqual(url.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
-        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let items = Dictionary(
-            uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
-        )
-        let title = try XCTUnwrap(items["title"])
+        XCTAssertLessThanOrEqual(shortDescURL.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
+        let shortItems = try queryItems(from: shortDescURL)
+        let title = try XCTUnwrap(shortItems["title"])
+        XCTAssertLessThanOrEqual(title.count, FeedbackEnvironment.maxGitHubIssueTitleLength)
         XCTAssertTrue(title.hasPrefix("[Feature] "))
         XCTAssertTrue(title.hasSuffix("..."))
-        let body = try XCTUnwrap(items["body"])
+        let body = try XCTUnwrap(shortItems["body"])
+        XCTAssertTrue(body.contains("Extra context"))
         XCTAssertTrue(body.contains("### Environment"))
         XCTAssertTrue(body.contains("3.11.9 (305)"))
+
+        let longDescURL = FeedbackEnvironment.makeGitHubIssueURL(
+            category: .feature,
+            title: longTitle,
+            description: String(repeating: "测", count: 4000),
+            metadata: metadata
+        )
+        XCTAssertLessThanOrEqual(longDescURL.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
+        let longItems = try queryItems(from: longDescURL)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(longItems["title"]).count, FeedbackEnvironment.maxGitHubIssueTitleLength)
+        let longBody = try XCTUnwrap(longItems["body"])
+        let ellipsisRange = try XCTUnwrap(longBody.range(of: "..."))
+        let envRange = try XCTUnwrap(longBody.range(of: "### Environment"))
+        XCTAssertLessThan(ellipsisRange.upperBound, envRange.lowerBound)
+    }
+
+    private func queryItems(from url: URL) throws -> [String: String] {
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        return Dictionary(
+            uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
     }
 
     func testLANraragiServiceVerifyClientStoresServerVersion() async throws {

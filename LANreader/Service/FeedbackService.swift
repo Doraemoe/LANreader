@@ -182,6 +182,8 @@ struct KeychainFeedbackKeyStore: FeedbackKeyStore {
 public enum FeedbackEnvironment {
     private static let repositoryIssuesURL = "https://github.com/Doraemoe/LANreader/issues/new"
     static let maxGitHubIssueURLLength = 6_000
+    static let maxGitHubIssueTitleLength = 256
+    private static let maxGitHubIssueTitleURLLength = 2_500
 
     @MainActor
     public static func current(serverVersion: String?) -> FeedbackMetadata {
@@ -230,7 +232,12 @@ public enum FeedbackEnvironment {
             ? nil
             : (["### Environment"] + environmentLines).joined(separator: "\n")
 
-        let fittedTitle = fitText(formattedTitle) { candidate in
+        let titleMaxLength = trimmedDescription.isEmpty ? maxGitHubIssueURLLength : maxGitHubIssueTitleURLLength
+        let fittedTitle = fitText(
+            formattedTitle,
+            maxLength: titleMaxLength,
+            maxCharacters: maxGitHubIssueTitleLength
+        ) { candidate in
             buildGitHubIssueURL(
                 category: category,
                 title: candidate,
@@ -254,24 +261,36 @@ public enum FeedbackEnvironment {
         )
     }
 
-    private static func fitText(_ text: String?, buildURL: (String?) -> URL) -> String? {
+    private static func fitText(
+        _ text: String?,
+        maxLength: Int = maxGitHubIssueURLLength,
+        maxCharacters: Int? = nil,
+        buildURL: (String?) -> URL
+    ) -> String? {
         guard let text, !text.isEmpty else { return nil }
-        if buildURL(text).absoluteString.utf8.count <= maxGitHubIssueURLLength {
+        let withinCharacterLimit = maxCharacters.map { text.count <= $0 } ?? true
+        if withinCharacterLimit && buildURL(text).absoluteString.utf8.count <= maxLength {
             return text
         }
-        return truncateToFitURL(text, maxLength: maxGitHubIssueURLLength, buildURL: buildURL)
+        return truncateToFitURL(
+            text,
+            maxLength: maxLength,
+            maxCharacters: maxCharacters,
+            buildURL: buildURL
+        )
     }
 
     private static func truncateToFitURL(
         _ text: String,
         maxLength: Int,
+        maxCharacters: Int?,
         buildURL: (String?) -> URL
     ) -> String? {
         let characters = Array(text)
         guard !characters.isEmpty else { return nil }
 
         var low = 1
-        var high = characters.count
+        var high = min(characters.count, maxCharacters.map { max(0, $0 - 3) } ?? characters.count)
         var best: String?
 
         while low <= high {
