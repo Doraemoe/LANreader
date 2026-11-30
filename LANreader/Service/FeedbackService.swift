@@ -181,6 +181,7 @@ struct KeychainFeedbackKeyStore: FeedbackKeyStore {
 
 public enum FeedbackEnvironment {
     private static let repositoryIssuesURL = "https://github.com/Doraemoe/LANreader/issues/new"
+    static let maxGitHubIssueURLLength = 6_000
 
     @MainActor
     public static func current(serverVersion: String?) -> FeedbackMetadata {
@@ -214,37 +215,101 @@ public enum FeedbackEnvironment {
         description: String,
         metadata: FeedbackMetadata
     ) -> URL {
-        var components = URLComponents(string: repositoryIssuesURL)!
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedTitle: String? = if trimmedTitle.isEmpty {
+            nil
+        } else if let category {
+            "\(category == .bug ? "[Bug]" : "[Feature]") \(trimmedTitle)"
+        } else {
+            trimmedTitle
+        }
 
+        let environmentLines = formattedEnvironmentLines(from: metadata)
+        let environmentBlock: String? = environmentLines.isEmpty
+            ? nil
+            : (["### Environment"] + environmentLines).joined(separator: "\n")
+
+        let fittedTitle = fitText(formattedTitle) { candidate in
+            buildGitHubIssueURL(
+                category: category,
+                title: candidate,
+                description: nil,
+                environmentBlock: environmentBlock
+            )
+        }
+        let fittedDescription = fitText(trimmedDescription.isEmpty ? nil : trimmedDescription) { candidate in
+            buildGitHubIssueURL(
+                category: category,
+                title: fittedTitle,
+                description: candidate,
+                environmentBlock: environmentBlock
+            )
+        }
+        return buildGitHubIssueURL(
+            category: category,
+            title: fittedTitle,
+            description: fittedDescription,
+            environmentBlock: environmentBlock
+        )
+    }
+
+    private static func fitText(_ text: String?, buildURL: (String?) -> URL) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        if buildURL(text).absoluteString.utf8.count <= maxGitHubIssueURLLength {
+            return text
+        }
+        return truncateToFitURL(text, maxLength: maxGitHubIssueURLLength, buildURL: buildURL)
+    }
+
+    private static func truncateToFitURL(
+        _ text: String,
+        maxLength: Int,
+        buildURL: (String?) -> URL
+    ) -> String? {
+        let characters = Array(text)
+        guard !characters.isEmpty else { return nil }
+
+        var low = 1
+        var high = characters.count
+        var best: String?
+
+        while low <= high {
+            let mid = (low + high) / 2
+            let prefix = String(characters[..<mid]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = prefix.isEmpty ? "..." : "\(prefix)..."
+            if buildURL(candidate).absoluteString.utf8.count <= maxLength {
+                best = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best
+    }
+
+    private static func buildGitHubIssueURL(
+        category: FeedbackCategory?,
+        title: String?,
+        description: String?,
+        environmentBlock: String?
+    ) -> URL {
+        var components = URLComponents(string: repositoryIssuesURL)!
         var queryItems: [URLQueryItem] = []
+
         if let category {
             queryItems.append(
                 URLQueryItem(name: "labels", value: category == .bug ? "bug" : "enhancement")
             )
         }
-
-        if !trimmedTitle.isEmpty {
-            let formattedTitle = if let category {
-                "\(category == .bug ? "[Bug]" : "[Feature]") \(trimmedTitle)"
-            } else {
-                trimmedTitle
-            }
-            queryItems.append(URLQueryItem(name: "title", value: formattedTitle))
+        if let title, !title.isEmpty {
+            queryItems.append(URLQueryItem(name: "title", value: title))
         }
 
-        var bodySections: [String] = []
-        if !trimmedDescription.isEmpty {
-            bodySections.append(trimmedDescription)
+        let bodySections = [description, environmentBlock].compactMap { section -> String? in
+            guard let section, !section.isEmpty else { return nil }
+            return section
         }
-
-        let environmentLines = formattedEnvironmentLines(from: metadata)
-        if !environmentLines.isEmpty {
-            let envBlock = (["### Environment"] + environmentLines).joined(separator: "\n")
-            bodySections.append(envBlock)
-        }
-
         if !bodySections.isEmpty {
             queryItems.append(URLQueryItem(name: "body", value: bodySections.joined(separator: "\n\n")))
         }

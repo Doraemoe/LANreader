@@ -284,6 +284,69 @@ final class FeedbackServiceTests: LANreaderTestCase {
         XCTAssertTrue(uncategorizedItems["body"]?.contains("3.11.9 (303)") ?? false)
     }
 
+    func testGitHubFallbackURLCapsLengthForLongCJKDescriptionAndPreservesEnvironment() throws {
+        let metadata = FeedbackMetadata(
+            appVersion: "3.11.9",
+            buildNumber: "305",
+            osVersion: "iOS 18.2",
+            deviceModel: "iPad14,3",
+            serverVersion: "0.9.82",
+            locale: "zh_Hans"
+        )
+        let longDescription = String(repeating: "测", count: 4000)
+        let url = FeedbackEnvironment.makeGitHubIssueURL(
+            category: .bug,
+            title: "Long report",
+            description: longDescription,
+            metadata: metadata
+        )
+
+        XCTAssertLessThanOrEqual(url.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = Dictionary(
+            uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertEqual(items["labels"], "bug")
+        XCTAssertEqual(items["title"], "[Bug] Long report")
+        let body = try XCTUnwrap(items["body"])
+        XCTAssertLessThan(body.count, longDescription.count)
+        let ellipsisRange = try XCTUnwrap(body.range(of: "..."))
+        let envRange = try XCTUnwrap(body.range(of: "### Environment"))
+        XCTAssertLessThan(ellipsisRange.upperBound, envRange.lowerBound)
+        XCTAssertTrue(body.contains("3.11.9 (305)"))
+        XCTAssertTrue(body.contains("LANraragi Server: 0.9.82"))
+    }
+
+    func testGitHubFallbackURLCapsLengthForOverlongTitleAndPreservesEnvironment() throws {
+        let metadata = FeedbackMetadata(
+            appVersion: "3.11.9",
+            buildNumber: "305",
+            osVersion: "iOS 18.2",
+            deviceModel: "iPad14,3",
+            serverVersion: "0.9.82",
+            locale: "ja_JP"
+        )
+        let longTitle = String(repeating: "あ", count: 2000)
+        let url = FeedbackEnvironment.makeGitHubIssueURL(
+            category: .feature,
+            title: longTitle,
+            description: "Extra context",
+            metadata: metadata
+        )
+
+        XCTAssertLessThanOrEqual(url.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = Dictionary(
+            uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
+        let title = try XCTUnwrap(items["title"])
+        XCTAssertTrue(title.hasPrefix("[Feature] "))
+        XCTAssertTrue(title.hasSuffix("..."))
+        let body = try XCTUnwrap(items["body"])
+        XCTAssertTrue(body.contains("### Environment"))
+        XCTAssertTrue(body.contains("3.11.9 (305)"))
+    }
+
     func testLANraragiServiceVerifyClientStoresServerVersion() async throws {
         stub(
             condition: isHost("localhost")
