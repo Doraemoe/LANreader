@@ -29,18 +29,9 @@ struct LANreaderApp: App {
                 try? PageStorage.excludeFromBackup(cachePath)
             }
 
-            let logFileURL = try FileManager.default
-                .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                .appendingPathComponent("app.log", conformingTo: .log)
-            try? FileManager.default.removeItem(at: logFileURL)
-
+            let logFileURL = try LogStorage.prepareLogFileURL()
             let console = ConsoleLogger("com.jif.LANreader.console")
-            let fileLogger = try FileLogger(
-                "com.jif.LANreader.file",
-                logLevel: .info,
-                logFormat: LogFormatter(),
-                fileURL: logFileURL
-            )
+            let fileLogger = try LogStorage.makeFileRotationLogger(fileURL: logFileURL)
 
             var puppy = Puppy()
             puppy.add(console)
@@ -51,6 +42,9 @@ struct LANreaderApp: App {
                 handler.logLevel = .info
                 return handler
             }
+            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+            Logger(label: "LANreaderApp").info("App launched. version=\(version)-\(build)")
         } catch {
             fatalError("Unresolved error \(error)")
         }

@@ -1,3 +1,4 @@
+import Puppy
 import UIKit
 import XCTest
 @testable import LANreader
@@ -58,5 +59,91 @@ final class LogTextRendererTests: LANreaderTestCase {
         ["trace", "debug", "info", "notice", "warning", "warn", "error", "critical", "fatal"]
             .filter { text.contains("level=\($0)") }
             .reduce(into: Set<String>()) { $0.insert($1) }
+    }
+}
+
+final class LogStorageTests: LANreaderTestCase {
+    private var tempDirectory: URL!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LogStorageTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        if let tempDirectory {
+            try? FileManager.default.removeItem(at: tempDirectory)
+        }
+        tempDirectory = nil
+        try await super.tearDown()
+    }
+
+    func testPrepareLogFileURLCreatesBackupExcludedDirectoryAndMigratesLegacyLog() throws {
+        let legacyURL = tempDirectory.appendingPathComponent(LogStorage.logFileName, conformingTo: .log)
+        try Data("legacy-session\n".utf8).write(to: legacyURL)
+
+        let logFileURL = try LogStorage.prepareLogFileURL(applicationSupportURL: tempDirectory)
+        let logsDirectory = logFileURL.deletingLastPathComponent()
+
+        XCTAssertEqual(logsDirectory.lastPathComponent, LogStorage.logDirectoryName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+        XCTAssertEqual(try String(contentsOf: logFileURL, encoding: .utf8), "legacy-session\n")
+
+        let values = try logsDirectory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+    }
+
+    func testFileRotationLoggerAppendsAcrossReinitializationWithoutDeletingPreviousLogs() throws {
+        let firstURL = try LogStorage.prepareLogFileURL(applicationSupportURL: tempDirectory)
+        let firstLogger = try LogStorage.makeFileRotationLogger(fileURL: firstURL)
+        var firstPuppy = Puppy()
+        firstPuppy.add(firstLogger)
+        firstPuppy.info("session-one-entry")
+        firstLogger.flush(firstURL)
+
+        let secondURL = try LogStorage.prepareLogFileURL(applicationSupportURL: tempDirectory)
+        XCTAssertEqual(secondURL, firstURL)
+        let secondLogger = try LogStorage.makeFileRotationLogger(fileURL: secondURL)
+        var secondPuppy = Puppy()
+        secondPuppy.add(secondLogger)
+        secondPuppy.info("session-two-entry")
+        secondLogger.flush(secondURL)
+
+        let combined = try LogStorage.readCombinedLog(in: secondURL.deletingLastPathComponent())
+        let firstRange = try XCTUnwrap(combined.range(of: "session-one-entry"))
+        let secondRange = try XCTUnwrap(combined.range(of: "session-two-entry"))
+        XCTAssertLessThan(firstRange.lowerBound, secondRange.lowerBound)
+    }
+
+    func testFileRotationLoggerRotatesAtMaxFileSizeAndReadCombinedLogOrdersOldestFirst() throws {
+        let logFileURL = try LogStorage.prepareLogFileURL(applicationSupportURL: tempDirectory)
+        let logsDirectory = logFileURL.deletingLastPathComponent()
+        let config = RotationConfig(suffixExtension: .numbering, maxFileSize: 300, maxArchivedFilesCount: 1)
+        let logger = try LogStorage.makeFileRotationLogger(fileURL: logFileURL, rotationConfig: config)
+        var puppy = Puppy()
+        puppy.add(logger)
+
+        for index in 1...3 {
+            puppy.info("entry-\(index)-\(String(repeating: "x", count: 40))")
+        }
+        logger.flush(logFileURL)
+
+        let files = LogStorage.logFileURLs(in: logsDirectory)
+        XCTAssertEqual(files.map(\.lastPathComponent), ["app.log.1", "app.log"])
+
+        let combined = try LogStorage.readCombinedLog(in: logsDirectory)
+        let archivedText = try String(contentsOf: files[0], encoding: .utf8)
+        let activeText = try String(contentsOf: files[1], encoding: .utf8)
+        XCTAssertFalse(archivedText.isEmpty)
+        XCTAssertFalse(activeText.isEmpty)
+        XCTAssertTrue(combined.hasPrefix(archivedText))
+        XCTAssertTrue(combined.hasSuffix(activeText))
+    }
+
+    func testReadCombinedLogReturnsEmptyStringWhenNoLogFilesExist() throws {
+        let missingDirectory = tempDirectory.appendingPathComponent("missing-logs", conformingTo: .folder)
+        XCTAssertEqual(try LogStorage.readCombinedLog(in: missingDirectory), "")
     }
 }
