@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SupportSettings: View {
     let onSupportTap: () -> Void
+    let onFeedbackTap: () -> Void
     let onLogTap: () -> Void
     @Environment(\.openURL) private var openURL
 
@@ -35,14 +36,11 @@ struct SupportSettings: View {
         }
         .foregroundStyle(.primary)
         .padding()
-        Button {
-            let issueURL = URL(string: "https://github.com/Doraemoe/LANreader/issues/new")!
-            openURL(issueURL)
-        } label: {
+        Button(action: onFeedbackTap) {
             HStack {
                 Text("settings.support.reportIssue")
                 Spacer()
-                Image(systemName: "arrow.up.right")
+                Image(systemName: "chevron.right")
                     .foregroundStyle(.secondary)
                     .font(.footnote)
             }

@@ -81,6 +81,10 @@
 		F1A2B4552FE0000100AAA001 /* ArchiveListLayoutBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4562FE0000100AAA001 /* ArchiveListLayoutBuilder.swift */; };
 		F1A2B4572FE0000100AAA001 /* UIArchiveListToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4582FE0000100AAA001 /* UIArchiveListToolbar.swift */; };
 		F1A2B4592FE0000100AAA001 /* ArchiveListLayoutBuilderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B45A2FE0000100AAA001 /* ArchiveListLayoutBuilderTests.swift */; };
+		F1A2B4612FE0000100AAA001 /* FeedbackService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4622FE0000100AAA001 /* FeedbackService.swift */; };
+		F1A2B4632FE0000100AAA001 /* FeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4642FE0000100AAA001 /* FeedbackView.swift */; };
+		F1A2B4652FE0000100AAA001 /* FeedbackServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4662FE0000100AAA001 /* FeedbackServiceTests.swift */; };
+		F1A2B4672FE0000100AAA001 /* FeedbackFeatureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B4682FE0000100AAA001 /* FeedbackFeatureTests.swift */; };
 		E9623E6D2BF583FD005FD609 /* CacheView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9623E6C2BF583FD005FD609 /* CacheView.swift */; };
 		E9810CD52DDC0641002B047A /* AdvancedSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9810CD42DDC063B002B047A /* AdvancedSettings.swift */; };
 		E9810CD72DDC086E002B047A /* TranslationConfigView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9810CD62DDC086A002B047A /* TranslationConfigView.swift */; };
@@ -275,6 +279,10 @@
 		F1A2B3C82F60000100AAA001 /* ArchiveReaderFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveReaderFeatureTests.swift; sourceTree = "<group>"; };
 		F1A2B3C92F60000200AAA001 /* ArchiveDetailsTagParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveDetailsTagParserTests.swift; sourceTree = "<group>"; };
 		F1A2B3CB2F60000300AAA001 /* ArchiveDetailsTagParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveDetailsTagParser.swift; sourceTree = "<group>"; };
+		F1A2B4622FE0000100AAA001 /* FeedbackService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackService.swift; sourceTree = "<group>"; };
+		F1A2B4642FE0000100AAA001 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
+		F1A2B4662FE0000100AAA001 /* FeedbackServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackServiceTests.swift; sourceTree = "<group>"; };
+		F1A2B4682FE0000100AAA001 /* FeedbackFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackFeatureTests.swift; sourceTree = "<group>"; };
 		F1A2B3CD2F70000100AAA001 /* ArchiveListFeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveListFeatureTests.swift; sourceTree = "<group>"; };
 		F1A2B3CD2F70000100AAA002 /* ArchiveListBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveListBatchTests.swift; sourceTree = "<group>"; };
 		F1A2B3CF2F70000100AAA003 /* ArchiveListHideReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveListHideReadTests.swift; sourceTree = "<group>"; };
@@ -360,6 +368,7 @@
 			children = (
 				4BD8208DA74EE65392275A41 /* LANraragiServiceTest.swift */,
 				037003819E7B43A985ED6935 /* CacheDownloadTests.swift */,
+				F1A2B4662FE0000100AAA001 /* FeedbackServiceTests.swift */,
 			);
 			path = Service;
 			sourceTree = "<group>";
@@ -374,6 +383,7 @@
 				4BD824A308A90B5740411016 /* LANraragiService.swift */,
 				F1A2B4022FE0000100AAA001 /* ArchiveExtraction.swift */,
 				E93C0F862D93ACF400B030AE /* TransactionObserver.swift */,
+				F1A2B4622FE0000100AAA001 /* FeedbackService.swift */,
 			);
 			path = Service;
 			sourceTree = "<group>";
@@ -464,6 +474,7 @@
 				E9A452252D90F1A60010CEE3 /* SupportSettings.swift */,
 				E98B8B8F2A0BA9D1004CBBC0 /* UploadView.swift */,
 				E9A452232D90F0D60010CEE3 /* SupportView.swift */,
+				F1A2B4642FE0000100AAA001 /* FeedbackView.swift */,
 			);
 			path = Setting;
 			sourceTree = "<group>";
@@ -572,6 +583,7 @@
 				4BD820A697A4726B7B747BFD /* Service */,
 				E920C23C307E321B0085F875 /* CategoryFeatureTests.swift */,
 				E920C256307F704E0085F875 /* TagRefreshFeatureTests.swift */,
+				F1A2B4682FE0000100AAA001 /* FeedbackFeatureTests.swift */,
 			);
 			path = LANreaderTests;
 			sourceTree = "<group>";
@@ -913,6 +925,8 @@
 				F1A2B4552FE0000100AAA001 /* ArchiveListLayoutBuilder.swift in Sources */,
 				F1A2B4572FE0000100AAA001 /* UIArchiveListToolbar.swift in Sources */,
 				6DA711FA92BEE61419224BB4 /* LoadingView.swift in Sources */,
+				F1A2B4612FE0000100AAA001 /* FeedbackService.swift in Sources */,
+				F1A2B4632FE0000100AAA001 /* FeedbackView.swift in Sources */,
 			);
 		};
 		7D354CAE24F1316E00617F4A /* Sources */ = {
@@ -947,6 +961,8 @@
 				7DF6FFAA252DC3BB009280A5 /* FileUtils.swift in Sources */,
 				7E5A11E02FD0000100AAA002 /* LANreaderTestCase.swift in Sources */,
 				7E5A11E02FD0000100AAA004 /* TestServer.swift in Sources */,
+				F1A2B4652FE0000100AAA001 /* FeedbackServiceTests.swift in Sources */,
+				F1A2B4672FE0000100AAA001 /* FeedbackFeatureTests.swift in Sources */,
 			);
 		};
 		E98B8B6B2A0A7B67004CBBC0 /* Sources */ = {
@@ -1121,7 +1137,7 @@
 				CODE_SIGN_ENTITLEMENTS = LANreader/LANreader.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 303;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_ASSET_PATHS = "\"LANreader/Preview Content\"";
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -1149,7 +1165,7 @@
 				CODE_SIGN_ENTITLEMENTS = LANreader/LANreaderRelease.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 303;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_ASSET_PATHS = "\"LANreader/Preview Content\"";
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -1223,7 +1239,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 303;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = UUEBW58SA6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Action/Info.plist;
@@ -1253,7 +1269,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 303;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = UUEBW58SA6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Action/Info.plist;
