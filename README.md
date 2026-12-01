@@ -74,7 +74,7 @@ Use the repository commands so local development and Continuous Integration (CI)
 
 Install the local verification tools with `brew install swiftlint`.
 
-The full workflow, risk-to-evidence guide, and learning loop are documented in [AI-native quality](docs/engineering/ai-native-quality.md).
+Architecture invariants, verification tiers, and risk-to-evidence guidelines are documented in [AGENTS.md](AGENTS.md).
 
 ## Donation
 
