@@ -80,7 +80,7 @@ final class LogStorageTests: LANreaderTestCase {
         try await super.tearDown()
     }
 
-    func testPrepareLogFileURLCreatesBackupExcludedDirectoryAndMigratesLegacyLog() throws {
+    func testPrepareLogFileURLCreatesBackupExcludedDirectoryAndRemovesLegacyLog() throws {
         let legacyURL = tempDirectory.appendingPathComponent(LogStorage.logFileName, conformingTo: .log)
         try Data("legacy-session\n".utf8).write(to: legacyURL)
 
@@ -89,7 +89,7 @@ final class LogStorageTests: LANreaderTestCase {
 
         XCTAssertEqual(logsDirectory.lastPathComponent, LogStorage.logDirectoryName)
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
-        XCTAssertEqual(try String(contentsOf: logFileURL, encoding: .utf8), "legacy-session\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logFileURL.path))
 
         let values = try logsDirectory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)

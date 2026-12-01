@@ -100,8 +100,11 @@ enum LogTextRenderer {
 
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = 3
+        let font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .monospacedSystemFont(ofSize: 12, weight: .regular)
+        )
         attributedLog.addAttributes(
-            [.paragraphStyle: paragraphStyle],
+            [.paragraphStyle: paragraphStyle, .font: font],
             range: NSRange(location: 0, length: attributedLog.length)
         )
 
@@ -179,14 +182,6 @@ enum LogTextRenderer {
     }
 
     private static func segment(_ text: String, color: UIColor) -> NSAttributedString {
-        NSAttributedString(
-            string: text,
-            attributes: [
-                .font: UIFontMetrics(forTextStyle: .caption1).scaledFont(
-                    for: .monospacedSystemFont(ofSize: 12, weight: .regular)
-                ),
-                .foregroundColor: color
-            ]
-        )
+        NSAttributedString(string: text, attributes: [.foregroundColor: color])
     }
 }

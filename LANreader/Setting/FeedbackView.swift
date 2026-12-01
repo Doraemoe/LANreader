@@ -16,6 +16,9 @@ import UIKit
         var submittedResult: FeedbackSubmissionResult?
         var copiedIssueLink = false
 
+        static let titleLengthRange = 3...120
+        static let descriptionLengthRange = 5...4000
+
         var trimmedTitle: String {
             title.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -26,10 +29,8 @@ import UIKit
 
         var canSubmit: Bool {
             !isSubmitting
-                && trimmedTitle.count >= 3
-                && trimmedTitle.count <= 120
-                && trimmedDescription.count >= 5
-                && trimmedDescription.count <= 4000
+                && Self.titleLengthRange.contains(trimmedTitle.count)
+                && Self.descriptionLengthRange.contains(trimmedDescription.count)
         }
     }
 
@@ -244,17 +245,28 @@ struct FeedbackView: View {
             header: Text("feedback.details"),
             footer: Text("feedback.privacy.notice")
         ) {
-            TextField(titlePlaceholder, text: $store.title)
-            ZStack(alignment: .topLeading) {
-                if store.description.isEmpty {
-                    Text(descriptionPlaceholder)
-                        .foregroundStyle(Color(.placeholderText))
-                        .padding(.top, 8)
-                        .padding(.leading, 4)
-                        .allowsHitTesting(false)
+            HStack {
+                TextField(titlePlaceholder, text: $store.title)
+                if store.trimmedTitle.count > FeedbackFeature.State.titleLengthRange.upperBound {
+                    characterCount(store.trimmedTitle.count, limit: FeedbackFeature.State.titleLengthRange.upperBound)
                 }
-                TextEditor(text: $store.description)
-                    .frame(minHeight: 140)
+            }
+            VStack(alignment: .trailing, spacing: 4) {
+                ZStack(alignment: .topLeading) {
+                    if store.description.isEmpty {
+                        Text(descriptionPlaceholder)
+                            .foregroundStyle(Color(.placeholderText))
+                            .padding(.top, 8)
+                            .padding(.leading, 4)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $store.description)
+                        .frame(minHeight: 140)
+                }
+                characterCount(
+                    store.trimmedDescription.count,
+                    limit: FeedbackFeature.State.descriptionLengthRange.upperBound
+                )
             }
         }
 
@@ -291,6 +303,13 @@ struct FeedbackView: View {
         store.category == .bug
             ? "feedback.description.bug.placeholder"
             : "feedback.description.feature.placeholder"
+    }
+
+    private func characterCount(_ count: Int, limit: Int) -> some View {
+        Text(verbatim: "\(count)/\(limit)")
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(count > limit ? .red : .secondary)
     }
 
     private var errorSection: some View {

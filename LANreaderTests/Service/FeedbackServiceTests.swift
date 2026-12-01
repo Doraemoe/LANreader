@@ -33,8 +33,7 @@ final class FeedbackServiceTests: LANreaderTestCase {
                 buildNumber: "303",
                 osVersion: "iOS 18.2",
                 deviceModel: "iPad14,3",
-                serverVersion: "0.9.80",
-                locale: "zh_Hans"
+                serverVersion: "0.9.80"
             )
         )
 
@@ -245,8 +244,7 @@ final class FeedbackServiceTests: LANreaderTestCase {
             buildNumber: "303",
             osVersion: "iOS 18.2",
             deviceModel: "iPad14,3",
-            serverVersion: "0.9.80",
-            locale: "zh_Hans"
+            serverVersion: "0.9.80"
         )
         let url = FeedbackEnvironment.makeGitHubIssueURL(
             category: .feature,
@@ -290,8 +288,7 @@ final class FeedbackServiceTests: LANreaderTestCase {
             buildNumber: "305",
             osVersion: "iOS 18.2",
             deviceModel: "iPad14,3",
-            serverVersion: "0.9.82",
-            locale: "zh_Hans"
+            serverVersion: "0.9.82"
         )
         let longDescription = String(repeating: "测", count: 4000)
         let url = FeedbackEnvironment.makeGitHubIssueURL(
@@ -323,8 +320,7 @@ final class FeedbackServiceTests: LANreaderTestCase {
             buildNumber: "305",
             osVersion: "iOS 18.2",
             deviceModel: "iPad14,3",
-            serverVersion: "0.9.82",
-            locale: "ja_JP"
+            serverVersion: "0.9.82"
         )
         let longTitle = String(repeating: "あ", count: 2000)
         let shortDescURL = FeedbackEnvironment.makeGitHubIssueURL(
@@ -337,9 +333,9 @@ final class FeedbackServiceTests: LANreaderTestCase {
         XCTAssertLessThanOrEqual(shortDescURL.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
         let shortItems = try queryItems(from: shortDescURL)
         let title = try XCTUnwrap(shortItems["title"])
-        XCTAssertLessThanOrEqual(title.count, FeedbackEnvironment.maxGitHubIssueTitleLength)
-        XCTAssertTrue(title.hasPrefix("[Feature] "))
-        XCTAssertTrue(title.hasSuffix("..."))
+        let truncatedTitle = String(repeating: "あ", count: FeedbackEnvironment.maxGitHubIssueTitleLength)
+        let expectedTitle = "[Feature] \(truncatedTitle)..."
+        XCTAssertEqual(title, expectedTitle)
         let body = try XCTUnwrap(shortItems["body"])
         XCTAssertTrue(body.contains("Extra context"))
         XCTAssertTrue(body.contains("### Environment"))
@@ -353,7 +349,7 @@ final class FeedbackServiceTests: LANreaderTestCase {
         )
         XCTAssertLessThanOrEqual(longDescURL.absoluteString.utf8.count, FeedbackEnvironment.maxGitHubIssueURLLength)
         let longItems = try queryItems(from: longDescURL)
-        XCTAssertLessThanOrEqual(try XCTUnwrap(longItems["title"]).count, FeedbackEnvironment.maxGitHubIssueTitleLength)
+        XCTAssertEqual(longItems["title"], expectedTitle)
         let longBody = try XCTUnwrap(longItems["body"])
         let ellipsisRange = try XCTUnwrap(longBody.range(of: "..."))
         let envRange = try XCTUnwrap(longBody.range(of: "### Environment"))
