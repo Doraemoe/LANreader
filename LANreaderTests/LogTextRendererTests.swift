@@ -146,4 +146,24 @@ final class LogStorageTests: LANreaderTestCase {
         let missingDirectory = tempDirectory.appendingPathComponent("missing-logs", conformingTo: .folder)
         XCTAssertEqual(try LogStorage.readCombinedLog(in: missingDirectory), "")
     }
+
+    func testReadCombinedLogPreservesFileContainingInvalidUTF8Bytes() throws {
+        let archivedURL = tempDirectory.appendingPathComponent("app.log.1")
+        let activeURL = tempDirectory.appendingPathComponent(LogStorage.logFileName, conformingTo: .log)
+
+        try Data("archived-line\n".utf8).write(to: archivedURL)
+        var activeData = Data("before-crash\n".utf8)
+        activeData.append(contentsOf: [0xE4, 0xB8])
+        activeData.append(Data("\nafter-restart\n".utf8))
+        try activeData.write(to: activeURL)
+
+        let combined = try LogStorage.readCombinedLog(in: tempDirectory)
+
+        let archivedRange = try XCTUnwrap(combined.range(of: "archived-line"))
+        let beforeRange = try XCTUnwrap(combined.range(of: "before-crash"))
+        let afterRange = try XCTUnwrap(combined.range(of: "after-restart"))
+        XCTAssertTrue(combined.contains("\u{FFFD}"))
+        XCTAssertLessThan(archivedRange.lowerBound, beforeRange.lowerBound)
+        XCTAssertLessThan(beforeRange.lowerBound, afterRange.lowerBound)
+    }
 }

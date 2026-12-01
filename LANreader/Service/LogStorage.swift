@@ -89,10 +89,13 @@ enum LogStorage {
         let urls = logFileURLs(in: directory)
         var combined = ""
         for url in urls {
-            guard let data = try? Data(contentsOf: url),
-                  !data.isEmpty,
-                  let segment = String(bytes: data, encoding: .utf8),
-                  !segment.isEmpty else {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                continue
+            }
+            // Lossy decoding preserves crash logs if truncated UTF-8 bytes exist.
+            // swiftlint:disable:next optional_data_string_conversion
+            let segment = String(decoding: data, as: UTF8.self)
+            guard !segment.isEmpty else {
                 continue
             }
             if !combined.isEmpty, let last = combined.last, !last.isNewline {
