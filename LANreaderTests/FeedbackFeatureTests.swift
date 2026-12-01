@@ -26,8 +26,7 @@ final class FeedbackFeatureTests: LANreaderTestCase {
             buildNumber: "303",
             osVersion: "macOS 15.2",
             deviceModel: "Mac15,3",
-            serverVersion: nil,
-            locale: "en_US"
+            serverVersion: nil
         )
 
         let store = makeStore(service: service, metadata: metadata, openedURLs: openedURLs)
@@ -51,7 +50,7 @@ final class FeedbackFeatureTests: LANreaderTestCase {
         XCTAssertTrue(query["body"]?.contains("Mac15,3") ?? false)
     }
 
-    func testValidationRejectsShortTitleAndDescription() async {
+    func testValidationRejectsTitleAndDescriptionOutsideLengthLimits() async {
         var state = FeedbackFeature.State()
         state.isAppAttestSupported = true
         state.hasLoadedEnvironment = true
@@ -61,6 +60,16 @@ final class FeedbackFeatureTests: LANreaderTestCase {
 
         state.title = "abc"
         state.description = "1234"
+        XCTAssertFalse(state.canSubmit)
+
+        state.description = "12345"
+        XCTAssertTrue(state.canSubmit)
+
+        state.title = String(repeating: "a", count: 121)
+        XCTAssertFalse(state.canSubmit)
+
+        state.title = "abc"
+        state.description = String(repeating: "a", count: 4001)
         XCTAssertFalse(state.canSubmit)
 
         let store = TestStore(initialState: state) {
@@ -77,8 +86,7 @@ final class FeedbackFeatureTests: LANreaderTestCase {
             buildNumber: "303",
             osVersion: "iOS 18.2",
             deviceModel: "iPad14,3",
-            serverVersion: "0.9.80",
-            locale: "en_US"
+            serverVersion: "0.9.80"
         )
 
         stubChallenge("feat-ch")

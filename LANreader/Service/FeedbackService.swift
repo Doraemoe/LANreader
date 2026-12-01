@@ -3,7 +3,6 @@ import Dependencies
 import DeviceCheck
 import Foundation
 import Logging
-import Security
 import UIKit
 
 public enum FeedbackCategory: String, CaseIterable, Identifiable, Equatable, Sendable, Codable {
@@ -19,22 +18,19 @@ public struct FeedbackMetadata: Equatable, Sendable, Codable {
     public var osVersion: String?
     public var deviceModel: String?
     public var serverVersion: String?
-    public var locale: String?
 
     public init(
         appVersion: String? = nil,
         buildNumber: String? = nil,
         osVersion: String? = nil,
         deviceModel: String? = nil,
-        serverVersion: String? = nil,
-        locale: String? = nil
+        serverVersion: String? = nil
     ) {
         self.appVersion = appVersion
         self.buildNumber = buildNumber
         self.osVersion = osVersion
         self.deviceModel = deviceModel
         self.serverVersion = serverVersion
-        self.locale = locale
     }
 }
 
@@ -132,58 +128,28 @@ protocol FeedbackKeyStore: Sendable {
     func deleteKeyId()
 }
 
-struct KeychainFeedbackKeyStore: FeedbackKeyStore {
-    private let service = "com.jif.LANreader.appattest"
-    private let account = "feedback-key-id"
-
-    private var baseQuery: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-    }
+// The key ID is not secret. UserDefaults is cleared on reinstall, like the App Attest key itself.
+struct UserDefaultsFeedbackKeyStore: FeedbackKeyStore {
+    private let defaultsKey = "feedbackAppAttestKeyId"
 
     func loadKeyId() -> String? {
-        var query = baseQuery
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let keyId = String(data: data, encoding: .utf8),
-              !keyId.isEmpty else {
-            return nil
-        }
-        return keyId
+        UserDefaults.standard.string(forKey: defaultsKey)
     }
 
     func saveKeyId(_ keyId: String) {
-        let data = Data(keyId.utf8)
-        let updateStatus = SecItemUpdate(
-            baseQuery as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-        if updateStatus == errSecItemNotFound {
-            var addQuery = baseQuery
-            addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(addQuery as CFDictionary, nil)
-        }
+        UserDefaults.standard.set(keyId, forKey: defaultsKey)
     }
 
     func deleteKeyId() {
-        SecItemDelete(baseQuery as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
     }
 }
 
 public enum FeedbackEnvironment {
     private static let repositoryIssuesURL = "https://github.com/Doraemoe/LANreader/issues/new"
     static let maxGitHubIssueURLLength = 6_000
-    static let maxGitHubIssueTitleLength = 256
-    private static let maxGitHubIssueTitleURLLength = 2_500
+    // Short enough that a fully percent-encoded CJK title still leaves room for the body.
+    static let maxGitHubIssueTitleLength = 120
 
     @MainActor
     public static func current(serverVersion: String?) -> FeedbackMetadata {
@@ -206,8 +172,7 @@ public enum FeedbackEnvironment {
             buildNumber: buildNumber,
             osVersion: osVersion,
             deviceModel: machine.isEmpty ? device.model : machine,
-            serverVersion: serverVersion,
-            locale: Locale.current.identifier
+            serverVersion: serverVersion
         )
     }
 
@@ -217,124 +182,64 @@ public enum FeedbackEnvironment {
         description: String,
         metadata: FeedbackMetadata
     ) -> URL {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let formattedTitle: String? = if trimmedTitle.isEmpty {
-            nil
-        } else if let category {
-            "\(category == .bug ? "[Bug]" : "[Feature]") \(trimmedTitle)"
-        } else {
-            trimmedTitle
+        var title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.count > maxGitHubIssueTitleLength {
+            title = String(title.prefix(maxGitHubIssueTitleLength)) + "..."
         }
-
+        if !title.isEmpty, let category {
+            title = "\(category == .bug ? "[Bug]" : "[Feature]") \(title)"
+        }
+        let description = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let environmentLines = formattedEnvironmentLines(from: metadata)
-        let environmentBlock: String? = environmentLines.isEmpty
-            ? nil
+        let environment = environmentLines.isEmpty
+            ? ""
             : (["### Environment"] + environmentLines).joined(separator: "\n")
 
-        let titleMaxLength = trimmedDescription.isEmpty ? maxGitHubIssueURLLength : maxGitHubIssueTitleURLLength
-        let fittedTitle = fitText(
-            formattedTitle,
-            maxLength: titleMaxLength,
-            maxCharacters: maxGitHubIssueTitleLength
-        ) { candidate in
-            buildGitHubIssueURL(
-                category: category,
-                title: candidate,
-                description: nil,
-                environmentBlock: environmentBlock
-            )
+        func build(_ description: String) -> URL {
+            let body = [description, environment].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            return buildGitHubIssueURL(category: category, title: title, body: body)
         }
-        let fittedDescription = fitText(trimmedDescription.isEmpty ? nil : trimmedDescription) { candidate in
-            buildGitHubIssueURL(
-                category: category,
-                title: fittedTitle,
-                description: candidate,
-                environmentBlock: environmentBlock
-            )
+        func fits(_ url: URL) -> Bool {
+            url.absoluteString.utf8.count <= maxGitHubIssueURLLength
         }
-        return buildGitHubIssueURL(
-            category: category,
-            title: fittedTitle,
-            description: fittedDescription,
-            environmentBlock: environmentBlock
-        )
-    }
 
-    private static func fitText(
-        _ text: String?,
-        maxLength: Int = maxGitHubIssueURLLength,
-        maxCharacters: Int? = nil,
-        buildURL: (String?) -> URL
-    ) -> String? {
-        guard let text, !text.isEmpty else { return nil }
-        let withinCharacterLimit = maxCharacters.map { text.count <= $0 } ?? true
-        if withinCharacterLimit && buildURL(text).absoluteString.utf8.count <= maxLength {
-            return text
+        let fullURL = build(description)
+        if fits(fullURL) {
+            return fullURL
         }
-        return truncateToFitURL(
-            text,
-            maxLength: maxLength,
-            maxCharacters: maxCharacters,
-            buildURL: buildURL
-        )
-    }
 
-    private static func truncateToFitURL(
-        _ text: String,
-        maxLength: Int,
-        maxCharacters: Int?,
-        buildURL: (String?) -> URL
-    ) -> String? {
-        let characters = Array(text)
-        guard !characters.isEmpty else { return nil }
-
+        // Percent-encoding can grow CJK text 9x, so find the longest description prefix that fits.
+        let characters = Array(description)
         var low = 1
-        var high = min(characters.count, maxCharacters.map { max(0, $0 - 3) } ?? characters.count)
-        var best: String?
-
+        var high = characters.count - 1
+        var bestURL = build("")
         while low <= high {
             let mid = (low + high) / 2
-            let prefix = String(characters[..<mid]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let candidate = prefix.isEmpty ? "..." : "\(prefix)..."
-            if buildURL(candidate).absoluteString.utf8.count <= maxLength {
-                best = candidate
+            let url = build(String(characters[..<mid]) + "...")
+            if fits(url) {
+                bestURL = url
                 low = mid + 1
             } else {
                 high = mid - 1
             }
         }
-        return best
+        return bestURL
     }
 
-    private static func buildGitHubIssueURL(
-        category: FeedbackCategory?,
-        title: String?,
-        description: String?,
-        environmentBlock: String?
-    ) -> URL {
+    private static func buildGitHubIssueURL(category: FeedbackCategory?, title: String, body: String) -> URL {
         var components = URLComponents(string: repositoryIssuesURL)!
         var queryItems: [URLQueryItem] = []
-
         if let category {
-            queryItems.append(
-                URLQueryItem(name: "labels", value: category == .bug ? "bug" : "enhancement")
-            )
+            queryItems.append(URLQueryItem(name: "labels", value: category == .bug ? "bug" : "enhancement"))
         }
-        if let title, !title.isEmpty {
+        if !title.isEmpty {
             queryItems.append(URLQueryItem(name: "title", value: title))
         }
-
-        let bodySections = [description, environmentBlock].compactMap { section -> String? in
-            guard let section, !section.isEmpty else { return nil }
-            return section
+        if !body.isEmpty {
+            queryItems.append(URLQueryItem(name: "body", value: body))
         }
-        if !bodySections.isEmpty {
-            queryItems.append(URLQueryItem(name: "body", value: bodySections.joined(separator: "\n\n")))
-        }
-
         components.queryItems = queryItems.isEmpty ? nil : queryItems
-        return components.url ?? URL(string: repositoryIssuesURL)!
+        return components.url!
     }
 
     private static func formattedEnvironmentLines(from metadata: FeedbackMetadata) -> [String] {
@@ -380,8 +285,7 @@ extension FeedbackEnvironmentClient: DependencyKey {
             buildNumber: "303",
             osVersion: "iOS 18.0",
             deviceModel: "iPad14,3",
-            serverVersion: serverVersion,
-            locale: "en_US"
+            serverVersion: serverVersion
         )
     }
 }
@@ -407,7 +311,7 @@ public actor FeedbackService {
     init(
         baseURL: URL = FeedbackService.defaultBaseURL,
         appAttest: any AppAttestClient = LiveAppAttestClient(),
-        keyStore: any FeedbackKeyStore = KeychainFeedbackKeyStore(),
+        keyStore: any FeedbackKeyStore = UserDefaultsFeedbackKeyStore(),
         session: URLSession = FeedbackService.makeDefaultSession()
     ) {
         self.baseURL = baseURL
@@ -450,13 +354,7 @@ public actor FeedbackService {
             metadata: draft.metadata
         )
 
-        let rawBodyData: Data
-        do {
-            rawBodyData = try JSONEncoder().encode(payload)
-        } catch {
-            throw FeedbackError.invalidRequest(nil)
-        }
-
+        let rawBodyData = try JSONEncoder().encode(payload)
         let clientDataHash = Data(SHA256.hash(data: rawBodyData))
         let assertion: Data
         do {
@@ -497,7 +395,7 @@ public actor FeedbackService {
     }
 
     private func ensureAttestedKey() async throws -> String {
-        if let existingKeyId = keyStore.loadKeyId(), !existingKeyId.isEmpty {
+        if let existingKeyId = keyStore.loadKeyId() {
             return existingKeyId
         }
 
@@ -577,15 +475,8 @@ public actor FeedbackService {
     }
 
     private func mapDeviceCheckError(_ error: Error) -> FeedbackError {
-        if let dcError = error as? DCError {
-            switch dcError.code {
-            case .featureUnsupported:
-                return .unsupported
-            case .invalidKey, .invalidInput, .serverUnavailable, .unknownSystemFailure:
-                return .attestationUnavailable
-            @unknown default:
-                return .attestationUnavailable
-            }
+        if (error as? DCError)?.code == .featureUnsupported {
+            return .unsupported
         }
         Self.logger.error("App Attest error: \(error.localizedDescription)")
         return .attestationUnavailable
@@ -598,12 +489,7 @@ public actor FeedbackService {
         case 401, 403:
             return .attestationUnavailable
         case 429:
-            if errorBody?.error == "daily_limit_exceeded" {
-                return .dailyLimitExceeded
-            }
-            return .rateLimited
-        case 500...599:
-            return .serverUnavailable
+            return errorBody?.error == "daily_limit_exceeded" ? .dailyLimitExceeded : .rateLimited
         default:
             return .serverUnavailable
         }

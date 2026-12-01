@@ -30,15 +30,8 @@ enum LogStorage {
         try PageStorage.excludeFromBackup(logsDirectory)
 
         let logFileURL = logsDirectory.appendingPathComponent(logFileName, conformingTo: .log)
-        let legacyLogURL = appSupport.appendingPathComponent(logFileName, conformingTo: .log)
-        let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: legacyLogURL.path) {
-            if fileManager.fileExists(atPath: logFileURL.path) {
-                try? fileManager.removeItem(at: legacyLogURL)
-            } else {
-                try? fileManager.moveItem(at: legacyLogURL, to: logFileURL)
-            }
-        }
+        // Builds before persistent logs wrote a single-session log here.
+        try? FileManager.default.removeItem(at: appSupport.appendingPathComponent(logFileName, conformingTo: .log))
         return logFileURL
     }
 
@@ -56,52 +49,26 @@ enum LogStorage {
         )
     }
 
+    // Oldest first. The rotation config keeps at most one archived file.
     static func logFileURLs(in logsDirectory: URL) -> [URL] {
-        let fileManager = FileManager.default
-        let contents = (try? fileManager.contentsOfDirectory(
-            at: logsDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-
-        let archivePrefix = "\(logFileName)."
-        let archived = contents.compactMap { url -> (Int, URL)? in
-            let name = url.lastPathComponent
-            guard name.hasPrefix(archivePrefix),
-                  let generation = Int(name.dropFirst(archivePrefix.count)),
-                  generation > 0 else {
-                return nil
-            }
-            return (generation, url)
-        }
-        .sorted { $0.0 > $1.0 }
-        .map(\.1)
-
         let activeURL = logsDirectory.appendingPathComponent(logFileName, conformingTo: .log)
-        if fileManager.fileExists(atPath: activeURL.path) {
-            return archived + [activeURL]
-        }
-        return archived
+        let archivedURL = logsDirectory.appendingPathComponent("\(logFileName).1")
+        return [archivedURL, activeURL].filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func readCombinedLog(in logsDirectory: URL? = nil) throws -> String {
         let directory = try logsDirectory ?? defaultLogsDirectoryURL()
-        let urls = logFileURLs(in: directory)
         var combined = ""
-        for url in urls {
+        for url in logFileURLs(in: directory) {
             guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                 continue
             }
-            // Lossy decoding preserves crash logs if truncated UTF-8 bytes exist.
-            // swiftlint:disable:next optional_data_string_conversion
-            let segment = String(decoding: data, as: UTF8.self)
-            guard !segment.isEmpty else {
-                continue
-            }
-            if !combined.isEmpty, let last = combined.last, !last.isNewline {
+            if let last = combined.last, !last.isNewline {
                 combined.append("\n")
             }
-            combined.append(segment)
+            // Lossy decoding preserves crash logs if truncated UTF-8 bytes exist.
+            // swiftlint:disable:next optional_data_string_conversion
+            combined.append(String(decoding: data, as: UTF8.self))
         }
         return combined
     }
