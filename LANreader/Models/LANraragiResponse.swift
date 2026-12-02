@@ -2,10 +2,21 @@
 
 import Foundation
 
+enum LANraragiError: LocalizedError, Equatable {
+    case searchEngineInitializing
+
+    var errorDescription: String? {
+        switch self {
+        case .searchEngineInitializing:
+            return String(localized: "error.search.initializing")
+        }
+    }
+}
+
 struct ArchiveIndexResponse: Decodable, Equatable {
     let arcid: String
     let `extension`: String
-    let isnew: String
+    let isnew: Bool
     let tags: String?
     let title: String
     let pagecount: Int
@@ -29,7 +40,7 @@ struct ArchiveIndexResponse: Decodable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.arcid = try container.decode(String.self, forKey: .arcid)
         self.extension = try container.decode(String.self, forKey: .extension)
-        self.isnew = try container.decodeBooleanString(forKey: .isnew)
+        self.isnew = try container.decodeFlexibleBoolIfPresent(forKey: .isnew) ?? false
         self.tags = try container.decodeIfPresent(String.self, forKey: .tags)
         self.title = try container.decode(String.self, forKey: .title)
         self.pagecount = try container.decode(Int.self, forKey: .pagecount)
@@ -125,7 +136,7 @@ struct ArchiveCategoriesResponse: Decodable {
         self.id = try container.decode(String.self, forKey: .id)
         self.last_used = try container.decodeIfPresent(String.self, forKey: .last_used)
         self.name = try container.decode(String.self, forKey: .name)
-        self.pinned = try container.decodePinnedString(forKey: .pinned)
+        self.pinned = try container.decodeNumericString(forKey: .pinned)
         self.search = try container.decodeIfPresent(String.self, forKey: .search) ?? ""
     }
 }
@@ -139,15 +150,6 @@ struct ArchiveSearchResponse: Decodable {
 
 struct ArchiveRandomResponse: Decodable {
     let data: [ArchiveIndexResponse]
-}
-
-struct TankoubonMetadataResponse: Decodable, Equatable {
-    let id: String
-    let name: String?
-    let summary: String?
-    let tags: String?
-    let archives: [String]?
-    let progress: Int?
 }
 
 struct TankoubonFullResponse: Decodable, Equatable {
@@ -343,7 +345,7 @@ public struct BasicJobStatus: Decodable, Equatable, Sendable {
 }
 
 struct JobStatus: Decodable {
-    let id: String
+    let id: Int
     let state: String
     let task: String
     let result: JobResult?
@@ -357,22 +359,56 @@ struct JobStatus: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decodeNumericString(forKey: .id)
+        self.id = try container.decodeFlexibleInt(forKey: .id)
         self.state = try container.decode(String.self, forKey: .state)
         self.task = try container.decode(String.self, forKey: .task)
-        self.result = try container.decodeIfPresent(JobResult.self, forKey: .result)
+        if try !container.contains(.result) || container.decodeNil(forKey: .result) {
+            self.result = nil
+        } else if let resultObject = try? container.decode(JobResult.self, forKey: .result) {
+            self.result = resultObject
+        } else if let errorMessage = try? container.decode(String.self, forKey: .result) {
+            self.result = JobResult(message: errorMessage, success: 0, title: nil, url: nil)
+        } else {
+            self.result = nil
+        }
     }
 }
 
 struct JobResult: Decodable {
-    let message: String
-    let success: Int
+    let message: String?
+    let success: Int?
     let title: String?
-    let url: String
+    let url: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case error
+        case success
+        case title
+        case url
+    }
+
+    init(message: String?, success: Int?, title: String?, url: String?) {
+        self.message = message
+        self.success = success
+        self.title = title
+        self.url = url
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let message = try container.decodeIfPresent(String.self, forKey: .message)
+        let error = try container.decodeIfPresent(String.self, forKey: .error)
+        self.message = message ?? error
+        self.success = try container.decodeFlexibleIntIfPresent(forKey: .success)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
+        self.url = try container.decodeIfPresent(String.self, forKey: .url)
+    }
 }
 
 struct ServerInfo: Decodable {
     let archivesPerPage: Int
+    let authenticatedProgress: Bool?
     let debugMode: Bool
     let hasPassword: Bool
     let motd: String
@@ -381,6 +417,43 @@ struct ServerInfo: Decodable {
     let serverTracksProgress: Bool
     let version: String
     let versionName: String
+
+    private enum CodingKeys: String, CodingKey {
+        case archivesPerPage
+        case authenticatedProgress
+        case debugMode
+        case hasPassword
+        case motd
+        case name
+        case nofunMode
+        case serverTracksProgress
+        case version
+        case versionName
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.archivesPerPage = try container.decodeFlexibleInt(forKey: .archivesPerPage)
+        self.authenticatedProgress = try container.decodeFlexibleBoolIfPresent(forKey: .authenticatedProgress)
+        self.debugMode = try container.decodeFlexibleBool(forKey: .debugMode)
+        self.hasPassword = try container.decodeFlexibleBool(forKey: .hasPassword)
+        self.motd = try container.decode(String.self, forKey: .motd)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.nofunMode = try container.decodeFlexibleBool(forKey: .nofunMode)
+        self.serverTracksProgress = try container.decodeFlexibleBool(forKey: .serverTracksProgress)
+        self.version = try container.decode(String.self, forKey: .version)
+        self.versionName = try container.decode(String.self, forKey: .versionName)
+    }
+
+    // Upstream LANraragi (`Archive.pm` / `Tankoubon.pm`) allows authenticated progress writes even
+    // when `server_tracks_progress` is false (`enable_localprogress && !enable_authprogress`), and
+    // `is_logged_in_api` (`Login.pm`) accepts requests without an API key when `hasPassword` is false.
+    func supportsServerProgress(apiKey: String) -> Bool {
+        if authenticatedProgress == true {
+            return !hasPassword || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return serverTracksProgress
+    }
 }
 
 extension QueueUrlDownloadResponse {
@@ -401,15 +474,17 @@ extension QueueUrlDownloadResponse {
 
 extension JobStatus {
     func toDownloadJob(url: String) -> DownloadJob {
-        DownloadJob(
-                id: Int(id)!,
-                url: url,
-                title: result?.title ?? "",
-                isActive: state == "active",
-                isSuccess: result?.success == 1,
-                isError: result?.success == 0,
-                message: result?.message ?? "",
-                lastUpdate: Date()
+        let isSuccess = state == "finished" && result?.success == 1
+        let isError = state == "failed" || result?.success == 0 || (state == "finished" && result?.success != 1)
+        return DownloadJob(
+            id: id,
+            url: url,
+            title: result?.title ?? "",
+            isActive: state == "active",
+            isSuccess: isSuccess,
+            isError: isError,
+            message: result?.message ?? "",
+            lastUpdate: Date()
         )
     }
 }
@@ -420,7 +495,7 @@ extension ArchiveIndexResponse {
                 name: title,
                 extension: `extension`,
                 tags: tags ?? "",
-                isNew: isnew == "true",
+                isNew: isnew,
                 progress: progress,
                 pagecount: pagecount,
                 dateAdded: extractDateAdded(tags: tags ?? ""),
@@ -448,40 +523,71 @@ func extractDateAdded(tags: String) -> Int? {
 }
 
 private extension KeyedDecodingContainer {
-    func decodeBooleanString(forKey key: Key) throws -> String {
-        if let stringValue = try? decodeIfPresent(String.self, forKey: key) {
-            return stringValue
-        }
-
-        if let boolValue = try? decodeIfPresent(Bool.self, forKey: key) {
-            return boolValue ? "true" : "false"
-        }
-
-        if try decodeNil(forKey: key) {
-            return "false"
+    func decodeFlexibleBool(forKey key: Key) throws -> Bool {
+        if let value = try decodeFlexibleBoolIfPresent(forKey: key) {
+            return value
         }
 
         throw DecodingError.typeMismatch(
-            String.self,
-            .init(
-                codingPath: codingPath + [key],
-                debugDescription: "Expected String, Bool, or null for boolean-like field"
-            )
+            Bool.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Bool, Int, or boolean String")
         )
     }
 
-    func decodePinnedString(forKey key: Key) throws -> String {
-        if let stringValue = try? decodeIfPresent(String.self, forKey: key) {
-            return stringValue
+    func decodeFlexibleBoolIfPresent(forKey key: Key) throws -> Bool? {
+        guard contains(key), !(try decodeNil(forKey: key)) else {
+            return nil
         }
 
-        if let intValue = try? decodeIfPresent(Int.self, forKey: key) {
-            return String(intValue)
+        if let boolValue = try? decode(Bool.self, forKey: key) {
+            return boolValue
+        }
+
+        if let intValue = try? decode(Int.self, forKey: key) {
+            return intValue != 0
+        }
+
+        if let stringValue = try? decode(String.self, forKey: key) {
+            switch stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1":
+                return true
+            case "false", "0", "none", "":
+                return false
+            default:
+                break
+            }
         }
 
         throw DecodingError.typeMismatch(
-            String.self,
-            .init(codingPath: codingPath + [key], debugDescription: "Expected String or Int for pinned field")
+            Bool.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Bool, Int, or boolean String")
+        )
+    }
+
+    func decodeFlexibleInt(forKey key: Key) throws -> Int {
+        if let value = try decodeFlexibleIntIfPresent(forKey: key) {
+            return value
+        }
+
+        throw DecodingError.typeMismatch(
+            Int.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Int or numeric String")
+        )
+    }
+
+    func decodeFlexibleIntIfPresent(forKey key: Key) throws -> Int? {
+        guard contains(key), !(try decodeNil(forKey: key)) else {
+            return nil
+        }
+
+        if let stringValue = try? decodeNumericString(forKey: key),
+           let intValue = Int(stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return intValue
+        }
+
+        throw DecodingError.typeMismatch(
+            Int.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Int or numeric String")
         )
     }
 
@@ -495,7 +601,7 @@ private extension KeyedDecodingContainer {
         }
 
         if let doubleValue = try? decodeIfPresent(Double.self, forKey: key) {
-            return doubleValue.formatted(.number.precision(.fractionLength(0...16)))
+            return doubleValue.formatted(.number.grouping(.never).precision(.fractionLength(0...16)))
         }
 
         throw DecodingError.typeMismatch(

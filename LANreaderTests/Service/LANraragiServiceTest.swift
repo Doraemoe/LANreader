@@ -48,6 +48,79 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(actual.hasPassword, true)
     }
 
+    func testGetServerInfoDecodesLegacyIntegerBooleansAndAuthProgress() async throws {
+        let legacyBody = Data("""
+        {
+          "archives_per_page": 50,
+          "authenticated_progress": 1,
+          "debug_mode": 0,
+          "has_password": 1,
+          "motd": "",
+          "name": "Legacy",
+          "nofun_mode": 0,
+          "server_tracks_progress": 0,
+          "version": "0.8.9",
+          "version_name": "Legacy"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: legacyBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let actual = try await service.verifyClient(url: url, apiKey: "newKey")
+        XCTAssertEqual(actual.archivesPerPage, 50)
+        XCTAssertEqual(actual.authenticatedProgress, true)
+        XCTAssertEqual(actual.debugMode, false)
+        XCTAssertEqual(actual.hasPassword, true)
+        XCTAssertEqual(actual.nofunMode, false)
+        XCTAssertEqual(actual.serverTracksProgress, false)
+        XCTAssertTrue(actual.supportsServerProgress(apiKey: "newKey"))
+        XCTAssertFalse(actual.supportsServerProgress(apiKey: ""))
+    }
+
+    func testStartupCheckRefreshesServerProgressPreference() async throws {
+        UserDefaults.standard.set(false, forKey: SettingsKey.serverProgress)
+        UserDefaults.standard.set(url, forKey: SettingsKey.lanraragiUrl)
+        UserDefaults.standard.set(apiKey, forKey: SettingsKey.lanraragiApiKey)
+
+        let body = Data("""
+        {
+          "archives_per_page": 100,
+          "authenticated_progress": true,
+          "debug_mode": false,
+          "has_password": true,
+          "motd": "",
+          "name": "LANraragi",
+          "nofun_mode": false,
+          "server_tracks_progress": false,
+          "version": "0.9.80",
+          "version_name": "Test"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        await service.checkServerVersionAtStartup()
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
+
+        UserDefaults.standard.set("", forKey: SettingsKey.lanraragiApiKey)
+        await service.checkServerVersionAtStartup()
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
+    }
+
     func testVerifyingAnotherServerSendsLaterRequestsThereWithItsKey() async throws {
         try await configureVerifiedClient()
         stub(condition: isHost("other.example")
@@ -141,10 +214,27 @@ class LANraragiServiceTest: LANreaderTestCase {
                 statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.searchArchive().value
+        let actual = try await service.searchArchive()
         XCTAssertEqual(actual.data.map(\.arcid), ["abcd1234"])
         XCTAssertNil(actual.data[0].tags)
         XCTAssertEqual(actual.data[0].title, "title")
+    }
+
+    func testSearchArchiveThrowsInitializingErrorOn204() async throws {
+        try await configureVerifiedClient()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/search")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(data: Data(), statusCode: 204, headers: nil)
+        }
+
+        do {
+            _ = try await service.searchArchive()
+            XCTFail("Expected 204 response to throw searchEngineInitializing")
+        } catch let error as LANraragiError {
+            XCTAssertEqual(error, .searchEngineInitializing)
+        }
     }
 
     func testRetrieveStampsUsesOneBasedPagePath() async throws {
@@ -548,7 +638,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let actual = try await service.searchArchive(
             category: "SET_12345678", filter: "artist:test", start: "100",
             sortby: "date_added", order: "desc", groupByTanks: true
-        ).value
+        )
         XCTAssertNotNil(actual)
         XCTAssertEqual(actual.data.count, 1)
         XCTAssertEqual(actual.draw, 0)
@@ -598,38 +688,10 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: body, statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.searchArchive(category: "SET_12345678", groupByTanks: false).value
+        let actual = try await service.searchArchive(category: "SET_12345678", groupByTanks: false)
         XCTAssertEqual(actual.data[0].arcid, tankId)
         XCTAssertEqual(actual.data[0].archiveCount, 2)
         XCTAssertEqual(actual.data[0].extension, ".tank")
-    }
-
-    func testRetrieveTankoubonMetadata() async throws {
-        try await configureVerifiedClient()
-
-        let tankId = self.tankId
-        let archiveId = self.archiveId
-        let tankBody = Data("""
-        {
-          "id": "\(tankId)",
-          "name": "Tank",
-          "summary": "Summary",
-          "tags": "artist:test",
-          "archives": ["\(archiveId)"],
-          "progress": 3
-        }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/tankoubons/\(tankId)")
-                && isMethodGET()
-                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
-            HTTPStubsResponse(data: tankBody, statusCode: 200, headers: nil)
-        }
-
-        let tank = try await service.retrieveTankoubon(id: tankId).value
-
-        XCTAssertEqual(tank.id, tankId)
-        XCTAssertEqual(tank.archives, [archiveId])
     }
 
     func testCreateTankoubonWithOrderedArchives() async throws {
@@ -918,6 +980,7 @@ class LANraragiServiceTest: LANreaderTestCase {
 
         stub(condition: isHost("localhost")
                 && isPath("/api/database/stats")
+                && hasExactQuery(["hide_excluded_namespaces": "true"])
                 && isMethodGET()
                 && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
             HTTPStubsResponse(
@@ -932,6 +995,36 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(actual[0].namespace, "")
         XCTAssertEqual(actual[0].text, "artbook")
         XCTAssertEqual(actual[0].weight, "3")
+    }
+
+    func testDatabaseStatsOmitsHideExcludedNamespacesOnLegacyServer() async throws {
+        try await configureTestServer(version: TestServer.legacyVersion)
+
+        let body = Data("""
+        [
+          {
+            "namespace": "source",
+            "text": "https://example.com",
+            "weight": 1
+          }
+        ]
+        """.utf8)
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/database/stats")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { request in
+            XCTAssertNil(request.url?.query)
+            return HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let actual = try await service.databaseStats().value
+        XCTAssertEqual(actual.count, 1)
+        XCTAssertEqual(actual[0].namespace, "source")
     }
 
     func testCheckJobStatusAllowsStringId() async throws {
@@ -963,7 +1056,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.checkJobStatus(id: 7).value
-        XCTAssertEqual(actual.id, "7")
+        XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
         XCTAssertEqual(actual.result?.title, "Archive Title")
@@ -1033,11 +1126,56 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.checkJobStatus(id: 7).value
-        XCTAssertEqual(actual.id, "7")
+        XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
         XCTAssertEqual(actual.result?.title, "Archive Title")
         XCTAssertEqual(actual.result?.message, "Done")
+    }
+
+    func testCheckJobStatusDecodesLargeIdAndFailureShapes() async throws {
+        try await configureVerifiedClient()
+        struct JobStatusCase {
+            let id: Int
+            let json: String
+            let isError: Bool
+            let message: String
+        }
+        let cases = [
+            JobStatusCase(
+                id: 1000, json: #"{"id":1000,"state":"failed","task":"download_url","result":"Worker died"}"#,
+                isError: true, message: "Worker died"
+            ),
+            JobStatusCase(
+                id: 1001, json: #"{"id":"1001","state":"failed","task":"download_url","result":null}"#,
+                isError: true, message: ""
+            ),
+            JobStatusCase(
+                id: 1002,
+                json: #"{"id":1002,"state":"failed","task":"download_url","result":{"error":"Plugin crashed"}}"#,
+                isError: true, message: "Plugin crashed"
+            ),
+            JobStatusCase(
+                id: 1003, json: #"{"id":1003,"state":"inactive","task":"download_url","result":null}"#,
+                isError: false, message: ""
+            )
+        ]
+
+        for entry in cases {
+            let urlPath = "/api/minion/\(entry.id)/detail"
+            stub(condition: isHost("localhost") && isPath(urlPath) && isMethodGET()) { _ in
+                HTTPStubsResponse(
+                    data: Data(entry.json.utf8), statusCode: 200, headers: ["Content-Type": "application/json"]
+                )
+            }
+            let job = try await service.checkJobStatus(id: entry.id)
+                .value.toDownloadJob(url: "https://example.com/\(entry.id)")
+            XCTAssertEqual(job.id, entry.id)
+            XCTAssertFalse(job.isActive)
+            XCTAssertFalse(job.isSuccess)
+            XCTAssertEqual(job.isError, entry.isError)
+            XCTAssertEqual(job.message, entry.message)
+        }
     }
 
     private func configureVerifiedClient() async throws {

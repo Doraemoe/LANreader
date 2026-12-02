@@ -62,4 +62,101 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
             )
         )
     }
+
+    func testVerifyServerEnablesServerProgressWhenAuthProgressHasApiKey() async {
+        await assertVerifyServerProgress(
+            serverTracksProgress: false,
+            authenticatedProgress: true,
+            hasPassword: true,
+            apiKey: "secret",
+            expectedProgress: true
+        )
+    }
+
+    func testVerifyServerDisablesServerProgressWhenAuthProgressLacksApiKey() async {
+        await assertVerifyServerProgress(
+            serverTracksProgress: true,
+            authenticatedProgress: true,
+            hasPassword: true,
+            apiKey: "",
+            initialProgress: true,
+            expectedProgress: false
+        )
+    }
+
+    func testVerifyServerEnablesServerProgressWhenAuthProgressServerHasNoPassword() async {
+        await assertVerifyServerProgress(
+            serverTracksProgress: false,
+            authenticatedProgress: true,
+            hasPassword: false,
+            apiKey: "",
+            expectedProgress: true
+        )
+    }
+
+    private func assertVerifyServerProgress(
+        serverTracksProgress: Bool,
+        authenticatedProgress: Bool,
+        hasPassword: Bool,
+        apiKey: String,
+        initialProgress: Bool = false,
+        expectedProgress: Bool
+    ) async {
+        stubInfoResponse(
+            serverTracksProgress: serverTracksProgress,
+            authenticatedProgress: authenticatedProgress,
+            hasPassword: hasPassword
+        )
+        var state = LANraragiConfigFeature.State()
+        state.formUrl = "https://localhost"
+        state.formKey = apiKey
+        state.$serverProgress.withLock { $0 = initialProgress }
+        let dismissed = expectation(description: "dismissed")
+
+        let store = TestStore(initialState: state) {
+            LANraragiConfigFeature()
+        } withDependencies: {
+            $0.dismiss = DismissEffect { dismissed.fulfill() }
+        }
+        store.timeout = .seconds(5)
+        store.exhaustivity = .off(showSkippedAssertions: false)
+
+        await store.send(.verifyServer)
+        await store.receive(.setServerProgress(expectedProgress))
+        await store.receive(.saveComplate)
+        await store.finish()
+        await fulfillment(of: [dismissed], timeout: 5)
+        XCTAssertFalse(store.state.isVerifying)
+        XCTAssertEqual(store.state.serverProgress, expectedProgress)
+    }
+
+    private func stubInfoResponse(
+        serverTracksProgress: Bool,
+        authenticatedProgress: Bool,
+        hasPassword: Bool
+    ) {
+        let body = Data("""
+        {
+          "archives_per_page": 100,
+          "authenticated_progress": \(authenticatedProgress),
+          "debug_mode": false,
+          "has_password": \(hasPassword),
+          "motd": "",
+          "name": "LANraragi",
+          "nofun_mode": false,
+          "server_tracks_progress": \(serverTracksProgress),
+          "version": "0.9.80",
+          "version_name": "Test"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+    }
 }

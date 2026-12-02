@@ -216,6 +216,46 @@ final class UploadFeatureTests: LANreaderTestCase {
     }
 
     @MainActor
+    func testCheckJobStatusMarksFailedJobWithNullOrStringResultAsErrorAndStopsPolling() async throws {
+        let database = try AppDatabase(DatabaseQueue())
+        var stringFailedJob = Self.makeJob(id: 7, lastUpdate: now.addingTimeInterval(-60))
+        var nullFailedJob = Self.makeJob(id: 8, lastUpdate: now.addingTimeInterval(-60))
+        try database.saveDownloadJob(&stringFailedJob)
+        try database.saveDownloadJob(&nullFailedJob)
+        let service = try await Self.configuredService()
+
+        Self.stubJobStatusJSON(id: 7, json: #"{"id":7,"state":"failed","task":"download_url","result":"Worker died"}"#)
+        Self.stubJobStatusJSON(id: 8, json: #"{"id":8,"state":"failed","task":"download_url","result":null}"#)
+
+        let store = TestStore(initialState: UploadFeature.State()) {
+            UploadFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+            $0.lanraragiService = service
+            $0.date.now = now
+        }
+        store.timeout = .seconds(5)
+
+        let task = await store.send(.checkJobStatus)
+        await store.receive(\.jobsLoaded) {
+            $0.hasLoadedJobs = true
+            $0.jobDetails[7] = stringFailedJob
+            $0.jobDetails[8] = nullFailedJob
+        }
+        let updatedStringJob = Self.makeJob(
+            id: 7, isActive: false, isSuccess: false, isError: true, message: "Worker died", lastUpdate: now
+        )
+        let updatedNullJob = Self.makeJob(
+            id: 8, isActive: false, isSuccess: false, isError: true, message: "", lastUpdate: now
+        )
+        await store.receive(\.jobStatusUpdated) { $0.jobDetails[7] = updatedStringJob }
+        await store.receive(\.jobStatusUpdated) { $0.jobDetails[8] = updatedNullJob }
+        await task.finish()
+
+        XCTAssertEqual(try database.readAllDownloadJobs(), [updatedStringJob, updatedNullJob])
+    }
+
+    @MainActor
     func testQueueDownloadQueuesEachPastedLineAndKeepsGoingAfterAFailure() async throws {
         let database = try AppDatabase(DatabaseQueue())
         let service = try await Self.configuredService()
@@ -345,18 +385,22 @@ final class UploadFeatureTests: LANreaderTestCase {
         } else {
             result = "null"
         }
-        let body = Data("""
+        let body = """
         {
           "id": "\(id)",
           "state": "\(state)",
           "task": "download_url",
           "result": \(result)
         }
-        """.utf8)
+        """
+        stubJobStatusJSON(id: id, json: body)
+    }
 
+    private static func stubJobStatusJSON(id: Int, json: String) {
+        let body = Data(json.utf8)
         stub(condition: isHost("localhost")
                 && isPath("/api/minion/\(id)/detail")
-                && isMethodGET()) { _ in
+                && isMethodGET()) { @Sendable _ in
             HTTPStubsResponse(
                 data: body,
                 statusCode: 200,

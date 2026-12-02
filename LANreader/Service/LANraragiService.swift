@@ -95,7 +95,10 @@ actor LANraragiService {
         self.url = url
         self.authInterceptor = result.interceptor
         self.session = result.session
-        updateServerCapabilities(serverVersion: result.serverInfo.version)
+        updateServerCapabilities(
+            serverVersion: result.serverInfo.version,
+            supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: apiKey)
+        )
         return result.serverInfo
     }
 
@@ -110,17 +113,23 @@ actor LANraragiService {
 
         do {
             let result = try await fetchServerInfo(url: storedUrl, apiKey: storedApiKey)
-            updateServerCapabilities(serverVersion: result.serverInfo.version)
+            updateServerCapabilities(
+                serverVersion: result.serverInfo.version,
+                supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: storedApiKey)
+            )
         } catch {
             Self.logger.warning("Failed to check server version at startup: \(error.localizedDescription)")
         }
     }
 
-    func updateServerCapabilities(serverVersion: String) {
+    func updateServerCapabilities(serverVersion: String, supportsServerProgress: Bool? = nil) {
         self.serverVersion = serverVersion
         self.useNewAPI = Self.compareVersions(serverVersion, isAtLeast: Self.newAPIMinVersion)
         self.supportsStamps = Self.compareVersions(serverVersion, isAtLeast: Self.stampsMinVersion)
         self.supportsChapterMutations = self.useNewAPI
+        if let supportsServerProgress {
+            UserDefaults.standard.set(supportsServerProgress, forKey: SettingsKey.serverProgress)
+        }
         let supportsStamps = self.supportsStamps == true
         Self.logger.info(
             "Server version: \(serverVersion), using new API: \(self.useNewAPI), supports stamps: \(supportsStamps)"
@@ -262,7 +271,7 @@ actor LANraragiService {
                        start: String = "-1",
                        sortby: String = "title",
                        order: String = "asc",
-                       groupByTanks: Bool? = nil) async -> DataTask<ArchiveSearchResponse> {
+                       groupByTanks: Bool? = nil) async throws -> ArchiveSearchResponse {
         var query = [String: String]()
         if category != nil {
             query["category"] = category
@@ -277,9 +286,25 @@ actor LANraragiService {
             query["groupby_tanks"] = String(groupByTanks)
         }
 
-        return session.request("\(url)/api/search", parameters: query)
-            .validate()
-            .serializingDecodable(ArchiveSearchResponse.self)
+        let response = await session.request("\(url)/api/search", parameters: query)
+            .validate(statusCode: [200, 204])
+            .serializingData(emptyResponseCodes: [204])
+            .response
+
+        guard let statusCode = response.response?.statusCode else {
+            throw response.error ?? URLError(.badServerResponse)
+        }
+
+        switch statusCode {
+        case 200:
+            let data = try response.result.get()
+            return try JSONDecoder().decode(ArchiveSearchResponse.self, from: data)
+        case 204:
+            throw LANraragiError.searchEngineInitializing
+        default:
+            throw response.error
+                ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+        }
     }
 
     func randomArchives(
@@ -307,12 +332,6 @@ actor LANraragiService {
         session.request("\(url)/api/archives/\(id)/metadata")
             .validate(statusCode: 200...200)
             .serializingDecodable(ArchiveIndexResponse.self)
-    }
-
-    func retrieveTankoubon(id: String) async -> DataTask<TankoubonMetadataResponse> {
-        session.request("\(url)/api/tankoubons/\(id)")
-            .validate(statusCode: 200...200)
-            .serializingDecodable(TankoubonMetadataResponse.self)
     }
 
     func retrieveFullTankoubon(id: String, page: Int = -1) async -> DataTask<TankoubonFullResponse> {
@@ -547,7 +566,13 @@ actor LANraragiService {
     }
 
     func databaseStats() async -> DataTask<[StatsResponse]> {
-        session.request("\(url)/api/database/stats", method: .get)
+        let parameters: [String: String] = useNewAPI ? ["hide_excluded_namespaces": "true"] : [:]
+        return session.request(
+            "\(url)/api/database/stats",
+            method: .get,
+            parameters: parameters,
+            encoding: URLEncoding.queryString
+        )
             .validate(statusCode: 200...200)
             .serializingDecodable([StatsResponse].self)
     }
