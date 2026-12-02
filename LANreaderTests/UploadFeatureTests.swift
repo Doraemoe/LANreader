@@ -224,24 +224,8 @@ final class UploadFeatureTests: LANreaderTestCase {
         try database.saveDownloadJob(&nullFailedJob)
         let service = try await Self.configuredService()
 
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/7/detail")
-                && isMethodGET()) { @Sendable _ in
-            HTTPStubsResponse(
-                data: Data(#"{"id":7,"state":"failed","task":"download_url","result":"Worker died"}"#.utf8),
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/8/detail")
-                && isMethodGET()) { @Sendable _ in
-            HTTPStubsResponse(
-                data: Data(#"{"id":8,"state":"failed","task":"download_url","result":null}"#.utf8),
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
+        Self.stubJobStatusJSON(id: 7, json: #"{"id":7,"state":"failed","task":"download_url","result":"Worker died"}"#)
+        Self.stubJobStatusJSON(id: 8, json: #"{"id":8,"state":"failed","task":"download_url","result":null}"#)
 
         let store = TestStore(initialState: UploadFeature.State()) {
             UploadFeature()
@@ -258,29 +242,14 @@ final class UploadFeatureTests: LANreaderTestCase {
             $0.jobDetails[7] = stringFailedJob
             $0.jobDetails[8] = nullFailedJob
         }
-
         let updatedStringJob = Self.makeJob(
-            id: 7,
-            isActive: false,
-            isSuccess: false,
-            isError: true,
-            message: "Worker died",
-            lastUpdate: now
+            id: 7, isActive: false, isSuccess: false, isError: true, message: "Worker died", lastUpdate: now
         )
         let updatedNullJob = Self.makeJob(
-            id: 8,
-            isActive: false,
-            isSuccess: false,
-            isError: true,
-            message: "",
-            lastUpdate: now
+            id: 8, isActive: false, isSuccess: false, isError: true, message: "", lastUpdate: now
         )
-        await store.receive(\.jobStatusUpdated) {
-            $0.jobDetails[7] = updatedStringJob
-        }
-        await store.receive(\.jobStatusUpdated) {
-            $0.jobDetails[8] = updatedNullJob
-        }
+        await store.receive(\.jobStatusUpdated) { $0.jobDetails[7] = updatedStringJob }
+        await store.receive(\.jobStatusUpdated) { $0.jobDetails[8] = updatedNullJob }
         await task.finish()
 
         XCTAssertEqual(try database.readAllDownloadJobs(), [updatedStringJob, updatedNullJob])
@@ -416,18 +385,22 @@ final class UploadFeatureTests: LANreaderTestCase {
         } else {
             result = "null"
         }
-        let body = Data("""
+        let body = """
         {
           "id": "\(id)",
           "state": "\(state)",
           "task": "download_url",
           "result": \(result)
         }
-        """.utf8)
+        """
+        stubJobStatusJSON(id: id, json: body)
+    }
 
+    private static func stubJobStatusJSON(id: Int, json: String) {
+        let body = Data(json.utf8)
         stub(condition: isHost("localhost")
                 && isPath("/api/minion/\(id)/detail")
-                && isMethodGET()) { _ in
+                && isMethodGET()) { @Sendable _ in
             HTTPStubsResponse(
                 data: body,
                 statusCode: 200,

@@ -1367,6 +1367,47 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     }
 
     @MainActor
+    func testClearNewFlagAwaitsResponseCompletionWithoutSurfacingError() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+
+        let flagResponded = OSAllocatedUnfairLock(initialState: false)
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/archive/isnew")
+                && isMethodDELETE()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+            let response = HTTPStubsResponse(
+                data: Data(#"{"operation":"clear_new","success":0,"error":"Locked"}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+            response.responseTime = 0.05
+            flagResponded.withLock { $0 = true }
+            return response
+        }
+
+        let clock = TestClock()
+        var initialState = makeState(isNew: true)
+        initialState.pages = makePageStates(count: 4)
+        initialState.$serverProgress = SharedReader(value: false)
+        let store = makeTestStore(initialState: initialState) {
+            $0.continuousClock = clock
+        }
+
+        await store.send(.visiblePageChanged(1)) {
+            $0.currentPageIndex = 1
+            $0.allArchives[id: "archive"]?.withLock {
+                $0.progress = 2
+                $0.isNew = false
+            }
+        }
+        await clock.advance(by: .seconds(1))
+        await store.finish()
+        XCTAssertTrue(flagResponded.withLock { $0 })
+        XCTAssertTrue(store.state.errorMessage.isEmpty)
+    }
+
+    @MainActor
     func testVisiblePageChangedUsesGlobalTankProgressEndpointForTankArchive() async throws {
         configureReaderDefaults()
         try await configureTestServer()
@@ -3668,7 +3709,11 @@ private func stubArchiveThumbnailUpdate(archiveId: String, page: Int) {
             && containsQueryParams(["page": "\(page)"])
             && isMethodPUT()
             && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
-        HTTPStubsResponse(data: Data("OK".utf8), statusCode: 200, headers: nil)
+        HTTPStubsResponse(
+            data: Data(#"{"operation":"update_thumbnail","success":1}"#.utf8),
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"]
+        )
     }
 }
 
@@ -3722,7 +3767,19 @@ private func stubArchiveProgressUpdate(
             && isMethodPUT()
             && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
         expectation.fulfill()
-        return HTTPStubsResponse(data: Data("OK".utf8), statusCode: 200, headers: nil)
+        return HTTPStubsResponse(
+            data: Data("""
+            {
+              "id": "\(archiveId)",
+              "operation": "update_progress",
+              "page": \(progress),
+              "lastreadtime": 123943543,
+              "success": 1
+            }
+            """.utf8),
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"]
+        )
     }
 }
 

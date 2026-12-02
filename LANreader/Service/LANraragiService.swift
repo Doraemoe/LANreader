@@ -249,7 +249,7 @@ actor LANraragiService {
             .serializingDecodable(PageThumbnailQueueResponse.self)
     }
 
-    func updateArchiveThumbnail(id: String, page: Int) -> DataTask<String> {
+    func updateArchiveThumbnail(id: String, page: Int) -> DataTask<GenericSuccessResponse> {
         let query = ["page": page]
         return session.request(
             "\(url)/api/archives/\(id)/thumbnail",
@@ -258,7 +258,7 @@ actor LANraragiService {
             encoding: URLEncoding.queryString
         )
             .validate(statusCode: 200...200)
-            .serializingString()
+            .serializingDecodable(GenericSuccessResponse.self)
     }
 
     func searchArchive(category: String? = nil,
@@ -327,12 +327,6 @@ actor LANraragiService {
         session.request("\(url)/api/archives/\(id)/metadata")
             .validate(statusCode: 200...200)
             .serializingDecodable(ArchiveIndexResponse.self)
-    }
-
-    func retrieveTankoubon(id: String) async -> DataTask<TankoubonMetadataResponse> {
-        session.request("\(url)/api/tankoubons/\(id)")
-            .validate(statusCode: 200...200)
-            .serializingDecodable(TankoubonMetadataResponse.self)
     }
 
     func retrieveFullTankoubon(id: String, page: Int = -1) async -> DataTask<TankoubonFullResponse> {
@@ -510,13 +504,13 @@ actor LANraragiService {
         return session.download(request).validate()
     }
 
-    func clearNewFlag(id: String) -> DataTask<String> {
+    func clearNewFlag(id: String) -> DataTask<GenericSuccessResponse> {
         session.request("\(url)/api/archives/\(id)/isnew", method: .delete)
             .validate(statusCode: 200...200)
-            .serializingString()
+            .serializingDecodable(GenericSuccessResponse.self)
     }
 
-    func updateArchive(archive: ArchiveItem) async -> DataTask<String> {
+    func updateArchive(archive: ArchiveItem) async -> DataTask<GenericSuccessResponse> {
         var query = [String: String]()
         query["title"] = archive.name
         query["tags"] = archive.tags
@@ -528,13 +522,13 @@ actor LANraragiService {
             encoding: URLEncoding.queryString
         )
         .validate(statusCode: 200...200)
-        .serializingString()
+        .serializingDecodable(GenericSuccessResponse.self)
     }
 
-    func updateArchiveReadProgress(id: String, progress: Int) async -> DataTask<String> {
+    func updateArchiveReadProgress(id: String, progress: Int) async -> DataTask<GenericSuccessResponse> {
         session.request("\(url)/api/archives/\(id)/progress/\(progress)", method: .put)
             .validate(statusCode: 200...200)
-            .serializingString()
+            .serializingDecodable(GenericSuccessResponse.self)
     }
 
     func deleteArchive(id: String) async -> DataTask<GenericSuccessResponse> {

@@ -597,7 +597,12 @@ private extension ArchiveReaderFeature {
         return .merge(
             progressEffect,
             .run(priority: .background) { [id = state.currentArchiveId] _ in
-                _ = await service.clearNewFlag(id: id)
+                let response = try await service.clearNewFlag(id: id).value
+                if response.success != 1 {
+                    logger.warning("failed to clear new flag. id=\(id)")
+                }
+            } catch: { [id = state.currentArchiveId] error, _ in
+                logger.error("failed to clear new flag. id=\(id) \(error)")
             }
         )
     }
@@ -613,10 +618,22 @@ private extension ArchiveReaderFeature {
         return .run { [id = state.currentArchiveId, pageNumber, isTank] send in
             let thumbnailData: Data?
             if isTank {
-                _ = try await service.updateTankoubonThumbnail(id: id, page: pageNumber).value
+                let response = try await service.updateTankoubonThumbnail(id: id, page: pageNumber).value
+                guard response.success == 1 else {
+                    throw LANraragiError.unsuccessfulResponse(
+                        operation: response.operation,
+                        message: nil
+                    )
+                }
                 thumbnailData = try await service.retrieveTankoubonThumbnail(id: id)
             } else {
-                _ = try await service.updateArchiveThumbnail(id: id, page: pageNumber).value
+                let response = try await service.updateArchiveThumbnail(id: id, page: pageNumber).value
+                guard response.success == 1 else {
+                    throw LANraragiError.unsuccessfulResponse(
+                        operation: response.operation ?? "update_thumbnail",
+                        message: response.error
+                    )
+                }
                 thumbnailData = try await service.retrieveArchiveThumbnail(id: id)
             }
             guard let thumbnailData else {

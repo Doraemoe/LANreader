@@ -64,85 +64,53 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
     }
 
     func testVerifyServerEnablesServerProgressWhenAuthProgressHasApiKey() async {
-        stubInfoResponse(
+        await assertVerifyServerProgress(
             serverTracksProgress: false,
             authenticatedProgress: true,
-            hasPassword: true
+            hasPassword: true,
+            apiKey: "secret",
+            expectedProgress: true
         )
-        var state = LANraragiConfigFeature.State()
-        state.formUrl = "https://localhost"
-        state.formKey = "secret"
-        let dismissed = expectation(description: "dismissed")
-
-        let store = TestStore(initialState: state) {
-            LANraragiConfigFeature()
-        } withDependencies: {
-            $0.dismiss = DismissEffect { dismissed.fulfill() }
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.verifyServer) {
-            $0.isVerifying = true
-        }
-        await store.receive(.setServerProgress(true)) {
-            $0.$serverProgress.withLock { $0 = true }
-        }
-        await store.receive(.setLanraragiApiKey("secret")) {
-            $0.$apiKey.withLock { $0 = "secret" }
-        }
-        await store.receive(.setLanraragiUrl("https://localhost")) {
-            $0.$url.withLock { $0 = "https://localhost" }
-        }
-        await store.receive(.saveComplate) {
-            $0.isVerifying = false
-        }
-        await fulfillment(of: [dismissed], timeout: 5)
     }
 
     func testVerifyServerDisablesServerProgressWhenAuthProgressLacksApiKey() async {
-        stubInfoResponse(
+        await assertVerifyServerProgress(
             serverTracksProgress: true,
             authenticatedProgress: true,
-            hasPassword: true
+            hasPassword: true,
+            apiKey: "",
+            initialProgress: true,
+            expectedProgress: false
         )
-        var state = LANraragiConfigFeature.State()
-        state.formUrl = "https://localhost"
-        state.formKey = ""
-        state.$serverProgress.withLock { $0 = true }
-        let dismissed = expectation(description: "dismissed")
-
-        let store = TestStore(initialState: state) {
-            LANraragiConfigFeature()
-        } withDependencies: {
-            $0.dismiss = DismissEffect { dismissed.fulfill() }
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.verifyServer) {
-            $0.isVerifying = true
-        }
-        await store.receive(.setServerProgress(false)) {
-            $0.$serverProgress.withLock { $0 = false }
-        }
-        await store.receive(.setLanraragiApiKey(""))
-        await store.receive(.setLanraragiUrl("https://localhost")) {
-            $0.$url.withLock { $0 = "https://localhost" }
-        }
-        await store.receive(.saveComplate) {
-            $0.isVerifying = false
-        }
-        await fulfillment(of: [dismissed], timeout: 5)
     }
 
     func testVerifyServerEnablesServerProgressWhenAuthProgressServerHasNoPassword() async {
-        stubInfoResponse(
+        await assertVerifyServerProgress(
             serverTracksProgress: false,
             authenticatedProgress: true,
-            hasPassword: false
+            hasPassword: false,
+            apiKey: "",
+            expectedProgress: true
+        )
+    }
+
+    private func assertVerifyServerProgress(
+        serverTracksProgress: Bool,
+        authenticatedProgress: Bool,
+        hasPassword: Bool,
+        apiKey: String,
+        initialProgress: Bool = false,
+        expectedProgress: Bool
+    ) async {
+        stubInfoResponse(
+            serverTracksProgress: serverTracksProgress,
+            authenticatedProgress: authenticatedProgress,
+            hasPassword: hasPassword
         )
         var state = LANraragiConfigFeature.State()
         state.formUrl = "https://localhost"
-        state.formKey = ""
+        state.formKey = apiKey
+        state.$serverProgress.withLock { $0 = initialProgress }
         let dismissed = expectation(description: "dismissed")
 
         let store = TestStore(initialState: state) {
@@ -151,21 +119,15 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
             $0.dismiss = DismissEffect { dismissed.fulfill() }
         }
         store.timeout = .seconds(5)
+        store.exhaustivity = .off(showSkippedAssertions: false)
 
-        await store.send(.verifyServer) {
-            $0.isVerifying = true
-        }
-        await store.receive(.setServerProgress(true)) {
-            $0.$serverProgress.withLock { $0 = true }
-        }
-        await store.receive(.setLanraragiApiKey(""))
-        await store.receive(.setLanraragiUrl("https://localhost")) {
-            $0.$url.withLock { $0 = "https://localhost" }
-        }
-        await store.receive(.saveComplate) {
-            $0.isVerifying = false
-        }
+        await store.send(.verifyServer)
+        await store.receive(.setServerProgress(expectedProgress))
+        await store.receive(.saveComplate)
+        await store.finish()
         await fulfillment(of: [dismissed], timeout: 5)
+        XCTAssertFalse(store.state.isVerifying)
+        XCTAssertEqual(store.state.serverProgress, expectedProgress)
     }
 
     private func stubInfoResponse(

@@ -158,15 +158,6 @@ struct ArchiveRandomResponse: Decodable {
     let data: [ArchiveIndexResponse]
 }
 
-struct TankoubonMetadataResponse: Decodable, Equatable {
-    let id: String
-    let name: String?
-    let summary: String?
-    let tags: String?
-    let archives: [String]?
-    let progress: Int?
-}
-
 struct TankoubonFullResponse: Decodable, Equatable {
     let result: TankoubonFullMetadataResponse
     let total: Int
@@ -271,7 +262,9 @@ struct StatsResponse: Decodable {
     }
 }
 
-struct GenericSuccessResponse: Decodable {
+struct GenericSuccessResponse: Decodable, Equatable {
+    let operation: String?
+    let error: String?
     let success: Int
 }
 
@@ -377,7 +370,7 @@ struct JobStatus: Decodable {
         self.id = try container.decodeFlexibleInt(forKey: .id)
         self.state = try container.decode(String.self, forKey: .state)
         self.task = try container.decode(String.self, forKey: .task)
-        if !container.contains(.result) || (try container.decodeNil(forKey: .result)) {
+        if try !container.contains(.result) || container.decodeNil(forKey: .result) {
             self.result = nil
         } else if let resultObject = try? container.decode(JobResult.self, forKey: .result) {
             self.result = resultObject

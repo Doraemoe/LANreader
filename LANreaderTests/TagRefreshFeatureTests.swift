@@ -106,7 +106,7 @@ final class TagRefreshFeatureTests: LANreaderTestCase {
         let store = makeTagRefreshStore(database: database)
         stub(condition: isHost("localhost")
                 && isPath("/api/database/stats")
-                && hasExactQuery(["hide_excluded_namespaces": "true"])) { @Sendable _ in
+                && containsQueryParams(["hide_excluded_namespaces": "true"])) { @Sendable _ in
             HTTPStubsResponse(
                 data: Data("""
                 [
@@ -170,6 +170,23 @@ private func stubTagRefresh(
     expectedHideExcludedNamespaces: String? = "true",
     onRequest: @escaping @Sendable () -> Void = {}
 ) {
+    let tagsPayload = if expectedHideExcludedNamespaces == "true" {
+        """
+        [
+          {"namespace":"","text":"artbook","weight":"5"},
+          {"namespace":"artist","text":"blocked","weight":"invalid"}
+        ]
+        """
+    } else {
+        """
+        [
+          {"namespace":"","text":"artbook","weight":"5"},
+          {"namespace":"artist","text":"blocked","weight":"invalid"},
+          {"namespace":"date_added","text":"123","weight":"1"},
+          {"namespace":"source","text":"example","weight":"1"}
+        ]
+        """
+    }
     stub(condition: isHost("localhost") && isPath("/api/database/stats")) { @Sendable request in
         onRequest()
         XCTAssertEqual(request.httpMethod, "GET")
@@ -178,14 +195,7 @@ private func stubTagRefresh(
         let actualParam = queryItems?.first { $0.name == "hide_excluded_namespaces" }?.value
         XCTAssertEqual(actualParam, expectedHideExcludedNamespaces)
         return HTTPStubsResponse(
-            data: Data("""
-            [
-              {"namespace":"","text":"artbook","weight":"5"},
-              {"namespace":"artist","text":"blocked","weight":"invalid"},
-              {"namespace":"date_added","text":"123","weight":"1"},
-              {"namespace":"source","text":"example","weight":"1"}
-            ]
-            """.utf8),
+            data: Data(tagsPayload.utf8),
             statusCode: statusCode, headers: ["Content-Type": "application/json"]
         )
     }

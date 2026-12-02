@@ -618,9 +618,7 @@ final class SearchTabNavigationTests: LANreaderTestCase {
                 && isPath("/api/archives/arc1/metadata")
                 && isMethodPUT()
                 && containsQueryParams(["title": "Updated", "tags": "artist:e auo, character:bob"])
-        ) { @Sendable _ in
-            HTTPStubsResponse(data: Data("{}".utf8), statusCode: 200, headers: ["Content-Type": "application/json"])
-        }
+        ) { @Sendable _ in HTTPStubsResponse(jsonObject: ["success": 1], statusCode: 200, headers: nil) }
 
         let archive = makeSearchTestArchive(id: "arc1", name: "First", tags: "artist:e auo")
         let store = try makeSearchTabTestStore(initialArchives: [])

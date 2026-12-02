@@ -85,17 +85,29 @@ import GRDBQuery
             case .updateArchiveMetadata:
                 return .run { [state] send in
                     if let tankoubonMetadata = state.tankoubonMetadata {
-                        _ = try await service.updateTankoubon(
+                        let response = try await service.updateTankoubon(
                             id: tankoubonMetadata.id,
                             name: state.title,
                             tags: state.editableTags
                         ).value
+                        guard response.success == 1 else {
+                            throw LANraragiError.unsuccessfulResponse(
+                                operation: response.operation ?? "update_tankoubon",
+                                message: response.error
+                            )
+                        }
                         await send(.updateLocalTankoubonMetadata(state.title, state.editableTags))
                     } else {
                         var archive = state.archive
                         archive.name = state.title
                         archive.tags = state.editableTags
-                        _ = try await service.updateArchive(archive: archive).value
+                        let response = try await service.updateArchive(archive: archive).value
+                        guard response.success == 1 else {
+                            throw LANraragiError.unsuccessfulResponse(
+                                operation: response.operation ?? "update_metadata",
+                                message: response.error
+                            )
+                        }
                         state.$archive.withLock { $0.name = state.title }
                         state.$archive.withLock { $0.tags = state.editableTags }
                     }

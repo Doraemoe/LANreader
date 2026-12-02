@@ -529,7 +529,8 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.updateArchiveThumbnail(id: "id", page: 4).value
-        XCTAssertEqual(actual, body)
+        XCTAssertEqual(actual.operation, "update_thumbnail")
+        XCTAssertEqual(actual.success, 1)
     }
 
     func testQueuePageThumbnailsReturnsQueuedJob() async throws {
@@ -692,34 +693,6 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(actual.data[0].arcid, tankId)
         XCTAssertEqual(actual.data[0].archiveCount, 2)
         XCTAssertEqual(actual.data[0].extension, ".tank")
-    }
-
-    func testRetrieveTankoubonMetadata() async throws {
-        try await configureVerifiedClient()
-
-        let tankId = self.tankId
-        let archiveId = self.archiveId
-        let tankBody = Data("""
-        {
-          "id": "\(tankId)",
-          "name": "Tank",
-          "summary": "Summary",
-          "tags": "artist:test",
-          "archives": ["\(archiveId)"],
-          "progress": 3
-        }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/tankoubons/\(tankId)")
-                && isMethodGET()
-                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
-            HTTPStubsResponse(data: tankBody, statusCode: 200, headers: nil)
-        }
-
-        let tank = try await service.retrieveTankoubon(id: tankId).value
-
-        XCTAssertEqual(tank.id, tankId)
-        XCTAssertEqual(tank.archives, [archiveId])
     }
 
     func testCreateTankoubonWithOrderedArchives() async throws {
@@ -969,8 +942,100 @@ class LANraragiServiceTest: LANreaderTestCase {
                                    tags: "tags", isNew: true,
                                    progress: 0, pagecount: 10, dateAdded: 1234)
         let actual = try await service.updateArchive(archive: metadata).value
-        let expected = try FileUtils.readJsonFile(filename: "SetArchiveMetadataResponse")
-        XCTAssertEqual(actual, expected)
+        XCTAssertEqual(actual.operation, "update_metadata")
+        XCTAssertEqual(actual.success, 1)
+    }
+
+    func testUpdateArchiveMetadataLockedThrows423() async throws {
+        try await configureVerifiedClient()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/id/metadata")
+                && isMethodPUT()) { _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"update_metadata","error":"Locked","success":0}"#.utf8),
+                statusCode: 423,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let metadata = ArchiveItem(id: "id", name: "name", extension: "zip",
+                                   tags: "tags", isNew: true,
+                                   progress: 0, pagecount: 10, dateAdded: 1234)
+        do {
+            _ = try await service.updateArchive(archive: metadata).value
+            XCTFail("Expected 423 locked response to throw")
+        } catch {
+            XCTAssertEqual((error as? AFError)?.responseCode, 423)
+        }
+    }
+
+    func testClearNewFlagDecodesSuccessAndRejects423() async throws {
+        try await configureVerifiedClient()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/isnew")
+                && isMethodDELETE()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"clear_new","id":"\#(self.archiveId)","success":1}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let actual = try await service.clearNewFlag(id: archiveId).value
+        XCTAssertEqual(actual.operation, "clear_new")
+        XCTAssertEqual(actual.success, 1)
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/isnew")
+                && isMethodDELETE()) { _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"clear_new","error":"Locked","success":0}"#.utf8),
+                statusCode: 423,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        do {
+            _ = try await service.clearNewFlag(id: archiveId).value
+            XCTFail("Expected 423 locked response to throw")
+        } catch {
+            XCTAssertEqual((error as? AFError)?.responseCode, 423)
+        }
+    }
+
+    func testUpdateArchiveReadProgressDecodesSuccessAndRejects423() async throws {
+        try await configureVerifiedClient()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/progress/4")
+                && isMethodPUT()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"update_progress","page":4,"success":1}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let actual = try await service.updateArchiveReadProgress(id: archiveId, progress: 4).value
+        XCTAssertEqual(actual.operation, "update_progress")
+        XCTAssertEqual(actual.success, 1)
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/progress/5")
+                && isMethodPUT()) { _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"update_progress","error":"Locked","success":0}"#.utf8),
+                statusCode: 423,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        do {
+            _ = try await service.updateArchiveReadProgress(id: archiveId, progress: 5).value
+            XCTFail("Expected 423 locked response to throw")
+        } catch {
+            XCTAssertEqual((error as? AFError)?.responseCode, 423)
+        }
     }
 
     func testUpdateArchiveMetadataUnauthorized() async throws {
@@ -1163,97 +1228,47 @@ class LANraragiServiceTest: LANreaderTestCase {
 
     func testCheckJobStatusDecodesLargeIdAndFailureShapes() async throws {
         try await configureVerifiedClient()
-
-        let stringErrorBody = Data("""
-        {
-          "id": 1000,
-          "state": "failed",
-          "task": "download_url",
-          "result": "Worker died"
+        struct JobStatusCase {
+            let id: Int
+            let json: String
+            let isError: Bool
+            let message: String
         }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/1000/detail")
-                && isMethodGET()) { _ in
-            HTTPStubsResponse(
-                data: stringErrorBody,
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
+        let cases = [
+            JobStatusCase(
+                id: 1000, json: #"{"id":1000,"state":"failed","task":"download_url","result":"Worker died"}"#,
+                isError: true, message: "Worker died"
+            ),
+            JobStatusCase(
+                id: 1001, json: #"{"id":"1001","state":"failed","task":"download_url","result":null}"#,
+                isError: true, message: ""
+            ),
+            JobStatusCase(
+                id: 1002,
+                json: #"{"id":1002,"state":"failed","task":"download_url","result":{"error":"Plugin crashed"}}"#,
+                isError: true, message: "Plugin crashed"
+            ),
+            JobStatusCase(
+                id: 1003, json: #"{"id":1003,"state":"inactive","task":"download_url","result":null}"#,
+                isError: false, message: ""
             )
-        }
-        let stringError = try await service.checkJobStatus(id: 1000).value.toDownloadJob(url: "https://example.com/1")
-        XCTAssertEqual(stringError.id, 1000)
-        XCTAssertFalse(stringError.isActive)
-        XCTAssertFalse(stringError.isSuccess)
-        XCTAssertTrue(stringError.isError)
-        XCTAssertEqual(stringError.message, "Worker died")
+        ]
 
-        let nullResultBody = Data("""
-        {
-          "id": "1001",
-          "state": "failed",
-          "task": "download_url",
-          "result": null
+        for entry in cases {
+            let urlPath = "/api/minion/\(entry.id)/detail"
+            stub(condition: isHost("localhost") && isPath(urlPath) && isMethodGET()) { _ in
+                HTTPStubsResponse(
+                    data: Data(entry.json.utf8), statusCode: 200, headers: ["Content-Type": "application/json"]
+                )
+            }
+            let job = try await service.checkJobStatus(id: entry.id)
+                .value.toDownloadJob(url: "https://example.com/\(entry.id)")
+            XCTAssertEqual(job.id, entry.id)
+            XCTAssertFalse(job.isActive)
+            XCTAssertFalse(job.isSuccess)
+            XCTAssertEqual(job.isError, entry.isError)
+            XCTAssertEqual(job.message, entry.message)
         }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/1001/detail")
-                && isMethodGET()) { _ in
-            HTTPStubsResponse(
-                data: nullResultBody,
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        let nullFailure = try await service.checkJobStatus(id: 1001).value.toDownloadJob(url: "https://example.com/2")
-        XCTAssertEqual(nullFailure.id, 1001)
-        XCTAssertTrue(nullFailure.isError)
-        XCTAssertEqual(nullFailure.message, "")
-
-        let errorObjectBody = Data("""
-        {
-          "id": 1002,
-          "state": "failed",
-          "task": "download_url",
-          "result": {
-            "error": "Plugin crashed"
-          }
-        }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/1002/detail")
-                && isMethodGET()) { _ in
-            HTTPStubsResponse(
-                data: errorObjectBody,
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        let errorObject = try await service.checkJobStatus(id: 1002).value.toDownloadJob(url: "https://example.com/3")
-        XCTAssertTrue(errorObject.isError)
-        XCTAssertEqual(errorObject.message, "Plugin crashed")
-
-        let inactiveBody = Data("""
-        {
-          "id": 1003,
-          "state": "inactive",
-          "task": "download_url",
-          "result": null
-        }
-        """.utf8)
-        stub(condition: isHost("localhost")
-                && isPath("/api/minion/1003/detail")
-                && isMethodGET()) { _ in
-            HTTPStubsResponse(
-                data: inactiveBody,
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        let inactive = try await service.checkJobStatus(id: 1003).value.toDownloadJob(url: "https://example.com/4")
-        XCTAssertFalse(inactive.isActive)
-        XCTAssertFalse(inactive.isSuccess)
-        XCTAssertFalse(inactive.isError)
     }
 
     private func configureVerifiedClient() async throws {

@@ -535,15 +535,13 @@ final class ArchiveListFeatureTests: LANreaderTestCase {
         }
         store.timeout = .seconds(5)
 
-        await store.send(.load(false)) {
+        let expectedMessage = LANraragiError.searchEngineInitializing.localizedDescription
+        await store.send(.load) {
             $0.loading = true
         }
-        await store.receive(.increaseNonce) {
-            $0.nonce = 1
-        }
-        await store.receive(.setErrorMessage(LANraragiError.searchEngineInitializing.localizedDescription)) {
+        await store.receive(.setErrorMessage(expectedMessage)) {
             $0.loading = false
-            $0.errorMessage = LANraragiError.searchEngineInitializing.localizedDescription
+            $0.errorMessage = expectedMessage
         }
         await store.finish()
     }

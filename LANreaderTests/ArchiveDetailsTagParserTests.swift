@@ -581,6 +581,40 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             XCTAssertEqual(nav.viewControllers.count, 1)
         }
     }
+
+    @MainActor
+    func testUpdateArchiveMetadataRejectsSuccessZeroWithoutMutatingLocalState() async throws {
+        try await configureTestServer()
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/arc1/metadata")
+                && isMethodPUT()) { @Sendable _ in
+            HTTPStubsResponse(
+                data: Data(#"{"operation":"update_metadata","success":0,"error":"Locked"}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let archive = makeDetailsArchive(id: "arc1", name: "Original", tags: "artist:original")
+        let database = try AppDatabase(DatabaseQueue())
+        var detailsState = ArchiveDetailsFeature.State(archive: Shared(value: archive), cached: false)
+        detailsState.title = "Edited"
+        detailsState.editableTags = "artist:edited"
+        let store = TestStore(initialState: detailsState) {
+            ArchiveDetailsFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+        store.timeout = .seconds(5)
+
+        await store.send(.updateArchiveMetadata)
+        await store.receive(.setErrorMessage("Locked")) {
+            $0.errorMessage = "Locked"
+        }
+
+        XCTAssertEqual(store.state.archive.name, "Original")
+        XCTAssertEqual(store.state.archive.tags, "artist:original")
+    }
 }
 
 @MainActor
