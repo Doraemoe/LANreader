@@ -448,7 +448,7 @@ extension ArchiveListFeature {
                         start: start,
                         sortby: sort.by,
                         order: sort.order
-                    ).value
+                    )
                     let archives = response.data.map { $0.toArchiveItem() }
                     await send(.populateArchives(archives, response.recordsFiltered, append))
                 }

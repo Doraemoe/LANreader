@@ -2,6 +2,23 @@
 
 import Foundation
 
+enum LANraragiError: LocalizedError, Equatable {
+    case searchEngineInitializing
+    case unsuccessfulResponse(operation: String, message: String?)
+
+    var errorDescription: String? {
+        switch self {
+        case .searchEngineInitializing:
+            return String(localized: "error.search.initializing")
+        case let .unsuccessfulResponse(_, message):
+            if let message, !message.isEmpty {
+                return message
+            }
+            return String(localized: "error.operation.failed")
+        }
+    }
+}
+
 struct ArchiveIndexResponse: Decodable, Equatable {
     let arcid: String
     let `extension`: String

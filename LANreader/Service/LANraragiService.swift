@@ -266,7 +266,7 @@ actor LANraragiService {
                        start: String = "-1",
                        sortby: String = "title",
                        order: String = "asc",
-                       groupByTanks: Bool? = nil) async -> DataTask<ArchiveSearchResponse> {
+                       groupByTanks: Bool? = nil) async throws -> ArchiveSearchResponse {
         var query = [String: String]()
         if category != nil {
             query["category"] = category
@@ -281,9 +281,25 @@ actor LANraragiService {
             query["groupby_tanks"] = String(groupByTanks)
         }
 
-        return session.request("\(url)/api/search", parameters: query)
-            .validate()
-            .serializingDecodable(ArchiveSearchResponse.self)
+        let response = await session.request("\(url)/api/search", parameters: query)
+            .validate(statusCode: [200, 204])
+            .serializingData(emptyResponseCodes: [204])
+            .response
+
+        guard let statusCode = response.response?.statusCode else {
+            throw response.error ?? URLError(.badServerResponse)
+        }
+
+        switch statusCode {
+        case 200:
+            let data = try response.result.get()
+            return try JSONDecoder().decode(ArchiveSearchResponse.self, from: data)
+        case 204:
+            throw LANraragiError.searchEngineInitializing
+        default:
+            throw response.error
+                ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+        }
     }
 
     func randomArchives(

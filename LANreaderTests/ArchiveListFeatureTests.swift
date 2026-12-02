@@ -519,6 +519,35 @@ final class ArchiveListFeatureTests: LANreaderTestCase {
         XCTAssertEqual(savedThumbnail?.thumbnail, expectedThumbnail)
     }
 
+    @MainActor
+    func testSearch204SurfacesSearchEngineInitializingMessage() async throws {
+        try await configureTestServer()
+        stub(condition: isHost("localhost")
+                && isPath("/api/search")
+                && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(data: Data(), statusCode: 204, headers: nil)
+        }
+        let database = try makeArchiveListTestDatabase()
+        let store = TestStore(initialState: makePaginatedArchiveListState()) {
+            ArchiveListFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+        store.timeout = .seconds(5)
+
+        await store.send(.load(false)) {
+            $0.loading = true
+        }
+        await store.receive(.increaseNonce) {
+            $0.nonce = 1
+        }
+        await store.receive(.setErrorMessage(LANraragiError.searchEngineInitializing.localizedDescription)) {
+            $0.loading = false
+            $0.errorMessage = LANraragiError.searchEngineInitializing.localizedDescription
+        }
+        await store.finish()
+    }
+
 }
 
 func stubArchiveListBatchDelete(path: String, success: Int) {

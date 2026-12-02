@@ -214,10 +214,27 @@ class LANraragiServiceTest: LANreaderTestCase {
                 statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.searchArchive().value
+        let actual = try await service.searchArchive()
         XCTAssertEqual(actual.data.map(\.arcid), ["abcd1234"])
         XCTAssertNil(actual.data[0].tags)
         XCTAssertEqual(actual.data[0].title, "title")
+    }
+
+    func testSearchArchiveThrowsInitializingErrorOn204() async throws {
+        try await configureVerifiedClient()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/search")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(data: Data(), statusCode: 204, headers: nil)
+        }
+
+        do {
+            _ = try await service.searchArchive()
+            XCTFail("Expected 204 response to throw searchEngineInitializing")
+        } catch let error as LANraragiError {
+            XCTAssertEqual(error, .searchEngineInitializing)
+        }
     }
 
     func testRetrieveStampsUsesOneBasedPagePath() async throws {
@@ -621,7 +638,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let actual = try await service.searchArchive(
             category: "SET_12345678", filter: "artist:test", start: "100",
             sortby: "date_added", order: "desc", groupByTanks: true
-        ).value
+        )
         XCTAssertNotNil(actual)
         XCTAssertEqual(actual.data.count, 1)
         XCTAssertEqual(actual.draw, 0)
@@ -671,7 +688,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: body, statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.searchArchive(category: "SET_12345678", groupByTanks: false).value
+        let actual = try await service.searchArchive(category: "SET_12345678", groupByTanks: false)
         XCTAssertEqual(actual.data[0].arcid, tankId)
         XCTAssertEqual(actual.data[0].archiveCount, 2)
         XCTAssertEqual(actual.data[0].extension, ".tank")
