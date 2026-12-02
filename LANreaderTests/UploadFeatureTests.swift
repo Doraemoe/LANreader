@@ -216,6 +216,77 @@ final class UploadFeatureTests: LANreaderTestCase {
     }
 
     @MainActor
+    func testCheckJobStatusMarksFailedJobWithNullOrStringResultAsErrorAndStopsPolling() async throws {
+        let database = try AppDatabase(DatabaseQueue())
+        var stringFailedJob = Self.makeJob(id: 7, lastUpdate: now.addingTimeInterval(-60))
+        var nullFailedJob = Self.makeJob(id: 8, lastUpdate: now.addingTimeInterval(-60))
+        try database.saveDownloadJob(&stringFailedJob)
+        try database.saveDownloadJob(&nullFailedJob)
+        let service = try await Self.configuredService()
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/7/detail")
+                && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(
+                data: Data(#"{"id":7,"state":"failed","task":"download_url","result":"Worker died"}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/8/detail")
+                && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(
+                data: Data(#"{"id":8,"state":"failed","task":"download_url","result":null}"#.utf8),
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let store = TestStore(initialState: UploadFeature.State()) {
+            UploadFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+            $0.lanraragiService = service
+            $0.date.now = now
+        }
+        store.timeout = .seconds(5)
+
+        let task = await store.send(.checkJobStatus)
+        await store.receive(\.jobsLoaded) {
+            $0.hasLoadedJobs = true
+            $0.jobDetails[7] = stringFailedJob
+            $0.jobDetails[8] = nullFailedJob
+        }
+
+        let updatedStringJob = Self.makeJob(
+            id: 7,
+            isActive: false,
+            isSuccess: false,
+            isError: true,
+            message: "Worker died",
+            lastUpdate: now
+        )
+        let updatedNullJob = Self.makeJob(
+            id: 8,
+            isActive: false,
+            isSuccess: false,
+            isError: true,
+            message: "",
+            lastUpdate: now
+        )
+        await store.receive(\.jobStatusUpdated) {
+            $0.jobDetails[7] = updatedStringJob
+        }
+        await store.receive(\.jobStatusUpdated) {
+            $0.jobDetails[8] = updatedNullJob
+        }
+        await task.finish()
+
+        XCTAssertEqual(try database.readAllDownloadJobs(), [updatedStringJob, updatedNullJob])
+    }
+
+    @MainActor
     func testQueueDownloadQueuesEachPastedLineAndKeepsGoingAfterAFailure() async throws {
         let database = try AppDatabase(DatabaseQueue())
         let service = try await Self.configuredService()

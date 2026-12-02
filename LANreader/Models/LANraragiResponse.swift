@@ -343,7 +343,7 @@ public struct BasicJobStatus: Decodable, Equatable, Sendable {
 }
 
 struct JobStatus: Decodable {
-    let id: String
+    let id: Int
     let state: String
     let task: String
     let result: JobResult?
@@ -357,18 +357,51 @@ struct JobStatus: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decodeNumericString(forKey: .id)
+        self.id = try container.decodeFlexibleInt(forKey: .id)
         self.state = try container.decode(String.self, forKey: .state)
         self.task = try container.decode(String.self, forKey: .task)
-        self.result = try container.decodeIfPresent(JobResult.self, forKey: .result)
+        if !container.contains(.result) || (try container.decodeNil(forKey: .result)) {
+            self.result = nil
+        } else if let resultObject = try? container.decode(JobResult.self, forKey: .result) {
+            self.result = resultObject
+        } else if let errorMessage = try? container.decode(String.self, forKey: .result) {
+            self.result = JobResult(message: errorMessage, success: 0, title: nil, url: nil)
+        } else {
+            self.result = nil
+        }
     }
 }
 
 struct JobResult: Decodable {
-    let message: String
-    let success: Int
+    let message: String?
+    let success: Int?
     let title: String?
-    let url: String
+    let url: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case error
+        case success
+        case title
+        case url
+    }
+
+    init(message: String?, success: Int?, title: String?, url: String?) {
+        self.message = message
+        self.success = success
+        self.title = title
+        self.url = url
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let message = try container.decodeIfPresent(String.self, forKey: .message)
+        let error = try container.decodeIfPresent(String.self, forKey: .error)
+        self.message = message ?? error
+        self.success = try container.decodeFlexibleIntIfPresent(forKey: .success)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
+        self.url = try container.decodeIfPresent(String.self, forKey: .url)
+    }
 }
 
 struct ServerInfo: Decodable {
@@ -401,15 +434,17 @@ extension QueueUrlDownloadResponse {
 
 extension JobStatus {
     func toDownloadJob(url: String) -> DownloadJob {
-        DownloadJob(
-                id: Int(id)!,
-                url: url,
-                title: result?.title ?? "",
-                isActive: state == "active",
-                isSuccess: result?.success == 1,
-                isError: result?.success == 0,
-                message: result?.message ?? "",
-                lastUpdate: Date()
+        let isSuccess = state == "finished" && result?.success == 1
+        let isError = state == "failed" || result?.success == 0 || (state == "finished" && result?.success != 1)
+        return DownloadJob(
+            id: id,
+            url: url,
+            title: result?.title ?? "",
+            isActive: state == "active",
+            isSuccess: isSuccess,
+            isError: isError,
+            message: result?.message ?? "",
+            lastUpdate: Date()
         )
     }
 }
@@ -485,6 +520,37 @@ private extension KeyedDecodingContainer {
         )
     }
 
+    func decodeFlexibleInt(forKey key: Key) throws -> Int {
+        if let value = try decodeFlexibleIntIfPresent(forKey: key) {
+            return value
+        }
+
+        throw DecodingError.typeMismatch(
+            Int.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Int or numeric String")
+        )
+    }
+
+    func decodeFlexibleIntIfPresent(forKey key: Key) throws -> Int? {
+        guard contains(key), !(try decodeNil(forKey: key)) else {
+            return nil
+        }
+
+        if let intValue = try? decode(Int.self, forKey: key) {
+            return intValue
+        }
+
+        if let stringValue = try? decode(String.self, forKey: key),
+           let intValue = Int(stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return intValue
+        }
+
+        throw DecodingError.typeMismatch(
+            Int.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Int or numeric String")
+        )
+    }
+
     func decodeNumericString(forKey key: Key) throws -> String {
         if let stringValue = try? decodeIfPresent(String.self, forKey: key) {
             return stringValue
@@ -495,7 +561,7 @@ private extension KeyedDecodingContainer {
         }
 
         if let doubleValue = try? decodeIfPresent(Double.self, forKey: key) {
-            return doubleValue.formatted(.number.precision(.fractionLength(0...16)))
+            return doubleValue.formatted(.number.grouping(.never).precision(.fractionLength(0...16)))
         }
 
         throw DecodingError.typeMismatch(

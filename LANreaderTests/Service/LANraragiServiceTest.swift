@@ -994,7 +994,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.checkJobStatus(id: 7).value
-        XCTAssertEqual(actual.id, "7")
+        XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
         XCTAssertEqual(actual.result?.title, "Archive Title")
@@ -1064,11 +1064,106 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.checkJobStatus(id: 7).value
-        XCTAssertEqual(actual.id, "7")
+        XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
         XCTAssertEqual(actual.result?.title, "Archive Title")
         XCTAssertEqual(actual.result?.message, "Done")
+    }
+
+    func testCheckJobStatusDecodesLargeIdAndFailureShapes() async throws {
+        try await configureVerifiedClient()
+
+        let stringErrorBody = Data("""
+        {
+          "id": 1000,
+          "state": "failed",
+          "task": "download_url",
+          "result": "Worker died"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/1000/detail")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: stringErrorBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let stringError = try await service.checkJobStatus(id: 1000).value.toDownloadJob(url: "https://example.com/1")
+        XCTAssertEqual(stringError.id, 1000)
+        XCTAssertFalse(stringError.isActive)
+        XCTAssertFalse(stringError.isSuccess)
+        XCTAssertTrue(stringError.isError)
+        XCTAssertEqual(stringError.message, "Worker died")
+
+        let nullResultBody = Data("""
+        {
+          "id": "1001",
+          "state": "failed",
+          "task": "download_url",
+          "result": null
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/1001/detail")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: nullResultBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let nullFailure = try await service.checkJobStatus(id: 1001).value.toDownloadJob(url: "https://example.com/2")
+        XCTAssertEqual(nullFailure.id, 1001)
+        XCTAssertTrue(nullFailure.isError)
+        XCTAssertEqual(nullFailure.message, "")
+
+        let errorObjectBody = Data("""
+        {
+          "id": 1002,
+          "state": "failed",
+          "task": "download_url",
+          "result": {
+            "error": "Plugin crashed"
+          }
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/1002/detail")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: errorObjectBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let errorObject = try await service.checkJobStatus(id: 1002).value.toDownloadJob(url: "https://example.com/3")
+        XCTAssertTrue(errorObject.isError)
+        XCTAssertEqual(errorObject.message, "Plugin crashed")
+
+        let inactiveBody = Data("""
+        {
+          "id": 1003,
+          "state": "inactive",
+          "task": "download_url",
+          "result": null
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/minion/1003/detail")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: inactiveBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+        let inactive = try await service.checkJobStatus(id: 1003).value.toDownloadJob(url: "https://example.com/4")
+        XCTAssertFalse(inactive.isActive)
+        XCTAssertFalse(inactive.isSuccess)
+        XCTAssertFalse(inactive.isError)
     }
 
     private func configureVerifiedClient() async throws {
