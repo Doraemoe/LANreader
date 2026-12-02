@@ -4,17 +4,11 @@ import Foundation
 
 enum LANraragiError: LocalizedError, Equatable {
     case searchEngineInitializing
-    case unsuccessfulResponse(operation: String, message: String?)
 
     var errorDescription: String? {
         switch self {
         case .searchEngineInitializing:
             return String(localized: "error.search.initializing")
-        case let .unsuccessfulResponse(_, message):
-            if let message, !message.isEmpty {
-                return message
-            }
-            return String(localized: "error.operation.failed")
         }
     }
 }
@@ -22,7 +16,7 @@ enum LANraragiError: LocalizedError, Equatable {
 struct ArchiveIndexResponse: Decodable, Equatable {
     let arcid: String
     let `extension`: String
-    let isnew: String
+    let isnew: Bool
     let tags: String?
     let title: String
     let pagecount: Int
@@ -46,7 +40,7 @@ struct ArchiveIndexResponse: Decodable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.arcid = try container.decode(String.self, forKey: .arcid)
         self.extension = try container.decode(String.self, forKey: .extension)
-        self.isnew = try container.decodeBooleanString(forKey: .isnew)
+        self.isnew = try container.decodeFlexibleBoolIfPresent(forKey: .isnew) ?? false
         self.tags = try container.decodeIfPresent(String.self, forKey: .tags)
         self.title = try container.decode(String.self, forKey: .title)
         self.pagecount = try container.decode(Int.self, forKey: .pagecount)
@@ -142,7 +136,7 @@ struct ArchiveCategoriesResponse: Decodable {
         self.id = try container.decode(String.self, forKey: .id)
         self.last_used = try container.decodeIfPresent(String.self, forKey: .last_used)
         self.name = try container.decode(String.self, forKey: .name)
-        self.pinned = try container.decodePinnedString(forKey: .pinned)
+        self.pinned = try container.decodeNumericString(forKey: .pinned)
         self.search = try container.decodeIfPresent(String.self, forKey: .search) ?? ""
     }
 }
@@ -262,9 +256,7 @@ struct StatsResponse: Decodable {
     }
 }
 
-struct GenericSuccessResponse: Decodable, Equatable {
-    let operation: String?
-    let error: String?
+struct GenericSuccessResponse: Decodable {
     let success: Int
 }
 
@@ -500,7 +492,7 @@ extension ArchiveIndexResponse {
                 name: title,
                 extension: `extension`,
                 tags: tags ?? "",
-                isNew: isnew == "true",
+                isNew: isnew,
                 progress: progress,
                 pagecount: pagecount,
                 dateAdded: extractDateAdded(tags: tags ?? ""),
@@ -528,43 +520,6 @@ func extractDateAdded(tags: String) -> Int? {
 }
 
 private extension KeyedDecodingContainer {
-    func decodeBooleanString(forKey key: Key) throws -> String {
-        if let stringValue = try? decodeIfPresent(String.self, forKey: key) {
-            return stringValue
-        }
-
-        if let boolValue = try? decodeIfPresent(Bool.self, forKey: key) {
-            return boolValue ? "true" : "false"
-        }
-
-        if try decodeNil(forKey: key) {
-            return "false"
-        }
-
-        throw DecodingError.typeMismatch(
-            String.self,
-            .init(
-                codingPath: codingPath + [key],
-                debugDescription: "Expected String, Bool, or null for boolean-like field"
-            )
-        )
-    }
-
-    func decodePinnedString(forKey key: Key) throws -> String {
-        if let stringValue = try? decodeIfPresent(String.self, forKey: key) {
-            return stringValue
-        }
-
-        if let intValue = try? decodeIfPresent(Int.self, forKey: key) {
-            return String(intValue)
-        }
-
-        throw DecodingError.typeMismatch(
-            String.self,
-            .init(codingPath: codingPath + [key], debugDescription: "Expected String or Int for pinned field")
-        )
-    }
-
     func decodeFlexibleBool(forKey key: Key) throws -> Bool {
         if let value = try decodeFlexibleBoolIfPresent(forKey: key) {
             return value
@@ -593,7 +548,7 @@ private extension KeyedDecodingContainer {
             switch stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "true", "1":
                 return true
-            case "false", "0":
+            case "false", "0", "none", "":
                 return false
             default:
                 break
@@ -622,11 +577,7 @@ private extension KeyedDecodingContainer {
             return nil
         }
 
-        if let intValue = try? decode(Int.self, forKey: key) {
-            return intValue
-        }
-
-        if let stringValue = try? decode(String.self, forKey: key),
+        if let stringValue = try? decodeNumericString(forKey: key),
            let intValue = Int(stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return intValue
         }

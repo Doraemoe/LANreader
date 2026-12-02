@@ -95,7 +95,7 @@ actor LANraragiService {
         self.url = url
         self.authInterceptor = result.interceptor
         self.session = result.session
-        updateServerCapabilities(serverVersion: result.serverInfo.version)
+        updateServerCapabilities(serverInfo: result.serverInfo, apiKey: apiKey)
         return result.serverInfo
     }
 
@@ -110,14 +110,18 @@ actor LANraragiService {
 
         do {
             let result = try await fetchServerInfo(url: storedUrl, apiKey: storedApiKey)
-            updateServerCapabilities(serverVersion: result.serverInfo.version)
-            UserDefaults.standard.set(
-                result.serverInfo.supportsServerProgress(apiKey: storedApiKey),
-                forKey: SettingsKey.serverProgress
-            )
+            updateServerCapabilities(serverInfo: result.serverInfo, apiKey: storedApiKey)
         } catch {
             Self.logger.warning("Failed to check server version at startup: \(error.localizedDescription)")
         }
+    }
+
+    func updateServerCapabilities(serverInfo: ServerInfo, apiKey: String) {
+        updateServerCapabilities(serverVersion: serverInfo.version)
+        UserDefaults.standard.set(
+            serverInfo.supportsServerProgress(apiKey: apiKey),
+            forKey: SettingsKey.serverProgress
+        )
     }
 
     func updateServerCapabilities(serverVersion: String) {
@@ -249,7 +253,7 @@ actor LANraragiService {
             .serializingDecodable(PageThumbnailQueueResponse.self)
     }
 
-    func updateArchiveThumbnail(id: String, page: Int) -> DataTask<GenericSuccessResponse> {
+    func updateArchiveThumbnail(id: String, page: Int) -> DataTask<String> {
         let query = ["page": page]
         return session.request(
             "\(url)/api/archives/\(id)/thumbnail",
@@ -258,7 +262,7 @@ actor LANraragiService {
             encoding: URLEncoding.queryString
         )
             .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+            .serializingString()
     }
 
     func searchArchive(category: String? = nil,
@@ -504,13 +508,13 @@ actor LANraragiService {
         return session.download(request).validate()
     }
 
-    func clearNewFlag(id: String) -> DataTask<GenericSuccessResponse> {
+    func clearNewFlag(id: String) -> DataTask<String> {
         session.request("\(url)/api/archives/\(id)/isnew", method: .delete)
             .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+            .serializingString()
     }
 
-    func updateArchive(archive: ArchiveItem) async -> DataTask<GenericSuccessResponse> {
+    func updateArchive(archive: ArchiveItem) async -> DataTask<String> {
         var query = [String: String]()
         query["title"] = archive.name
         query["tags"] = archive.tags
@@ -522,13 +526,13 @@ actor LANraragiService {
             encoding: URLEncoding.queryString
         )
         .validate(statusCode: 200...200)
-        .serializingDecodable(GenericSuccessResponse.self)
+        .serializingString()
     }
 
-    func updateArchiveReadProgress(id: String, progress: Int) async -> DataTask<GenericSuccessResponse> {
+    func updateArchiveReadProgress(id: String, progress: Int) async -> DataTask<String> {
         session.request("\(url)/api/archives/\(id)/progress/\(progress)", method: .put)
             .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+            .serializingString()
     }
 
     func deleteArchive(id: String) async -> DataTask<GenericSuccessResponse> {

@@ -17,7 +17,10 @@ enum TestServer {
 /// Points the shared service at the stub server and verifies it. Verification is what sets the API
 /// paths and feature support the app derives from the server version.
 @discardableResult
-func configureTestServer(version: String = TestServer.currentVersion) async throws -> LANraragiService {
+func configureTestServer(
+    version: String = TestServer.currentVersion,
+    serverTracksProgress: Bool = false
+) async throws -> LANraragiService {
     UserDefaults.standard.set(TestServer.url, forKey: SettingsKey.lanraragiUrl)
     UserDefaults.standard.set(TestServer.apiKey, forKey: SettingsKey.lanraragiApiKey)
     let body = Data("""
@@ -28,7 +31,7 @@ func configureTestServer(version: String = TestServer.currentVersion) async thro
       "motd": "",
       "name": "LANraragi",
       "nofun_mode": false,
-      "server_tracks_progress": true,
+      "server_tracks_progress": \(serverTracksProgress),
       "version": "\(version)",
       "version_name": "Test"
     }

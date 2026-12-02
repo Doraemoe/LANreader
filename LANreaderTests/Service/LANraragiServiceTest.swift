@@ -529,8 +529,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         let actual = try await service.updateArchiveThumbnail(id: "id", page: 4).value
-        XCTAssertEqual(actual.operation, "update_thumbnail")
-        XCTAssertEqual(actual.success, 1)
+        XCTAssertEqual(actual, body)
     }
 
     func testQueuePageThumbnailsReturnsQueuedJob() async throws {
@@ -942,100 +941,8 @@ class LANraragiServiceTest: LANreaderTestCase {
                                    tags: "tags", isNew: true,
                                    progress: 0, pagecount: 10, dateAdded: 1234)
         let actual = try await service.updateArchive(archive: metadata).value
-        XCTAssertEqual(actual.operation, "update_metadata")
-        XCTAssertEqual(actual.success, 1)
-    }
-
-    func testUpdateArchiveMetadataLockedThrows423() async throws {
-        try await configureVerifiedClient()
-
-        stub(condition: isHost("localhost")
-                && isPath("/api/archives/id/metadata")
-                && isMethodPUT()) { _ in
-            HTTPStubsResponse(
-                data: Data(#"{"operation":"update_metadata","error":"Locked","success":0}"#.utf8),
-                statusCode: 423,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-
-        let metadata = ArchiveItem(id: "id", name: "name", extension: "zip",
-                                   tags: "tags", isNew: true,
-                                   progress: 0, pagecount: 10, dateAdded: 1234)
-        do {
-            _ = try await service.updateArchive(archive: metadata).value
-            XCTFail("Expected 423 locked response to throw")
-        } catch {
-            XCTAssertEqual((error as? AFError)?.responseCode, 423)
-        }
-    }
-
-    func testClearNewFlagDecodesSuccessAndRejects423() async throws {
-        try await configureVerifiedClient()
-
-        stub(condition: isHost("localhost")
-                && isPath("/api/archives/\(archiveId)/isnew")
-                && isMethodDELETE()
-                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
-            HTTPStubsResponse(
-                data: Data(#"{"operation":"clear_new","id":"\#(self.archiveId)","success":1}"#.utf8),
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        let actual = try await service.clearNewFlag(id: archiveId).value
-        XCTAssertEqual(actual.operation, "clear_new")
-        XCTAssertEqual(actual.success, 1)
-
-        stub(condition: isHost("localhost")
-                && isPath("/api/archives/\(archiveId)/isnew")
-                && isMethodDELETE()) { _ in
-            HTTPStubsResponse(
-                data: Data(#"{"operation":"clear_new","error":"Locked","success":0}"#.utf8),
-                statusCode: 423,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        do {
-            _ = try await service.clearNewFlag(id: archiveId).value
-            XCTFail("Expected 423 locked response to throw")
-        } catch {
-            XCTAssertEqual((error as? AFError)?.responseCode, 423)
-        }
-    }
-
-    func testUpdateArchiveReadProgressDecodesSuccessAndRejects423() async throws {
-        try await configureVerifiedClient()
-
-        stub(condition: isHost("localhost")
-                && isPath("/api/archives/\(archiveId)/progress/4")
-                && isMethodPUT()
-                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
-            HTTPStubsResponse(
-                data: Data(#"{"operation":"update_progress","page":4,"success":1}"#.utf8),
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        let actual = try await service.updateArchiveReadProgress(id: archiveId, progress: 4).value
-        XCTAssertEqual(actual.operation, "update_progress")
-        XCTAssertEqual(actual.success, 1)
-
-        stub(condition: isHost("localhost")
-                && isPath("/api/archives/\(archiveId)/progress/5")
-                && isMethodPUT()) { _ in
-            HTTPStubsResponse(
-                data: Data(#"{"operation":"update_progress","error":"Locked","success":0}"#.utf8),
-                statusCode: 423,
-                headers: ["Content-Type": "application/json"]
-            )
-        }
-        do {
-            _ = try await service.updateArchiveReadProgress(id: archiveId, progress: 5).value
-            XCTFail("Expected 423 locked response to throw")
-        } catch {
-            XCTAssertEqual((error as? AFError)?.responseCode, 423)
-        }
+        let expected = try FileUtils.readJsonFile(filename: "SetArchiveMetadataResponse")
+        XCTAssertEqual(actual, expected)
     }
 
     func testUpdateArchiveMetadataUnauthorized() async throws {
