@@ -156,33 +156,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     }
 
     @MainActor
-    func testUnavailableStampsEndpointDisablesStampsForReaderSession() async {
-        var state = makeState()
-        state.$showStamps = Shared(value: true)
-        var firstPage = PageFeature.State(archiveId: "archive", pageId: "1", pageNumber: 1)
-        firstPage.stampsLoading = true
-        let secondPage = PageFeature.State(archiveId: "archive", pageId: "2", pageNumber: 2)
-        state.pages = [firstPage, secondPage]
-        let store = makeTestStore(initialState: state)
-
-        await store.send(.page(.element(
-            id: firstPage.id,
-            action: .stampsLoadFailed(endpointUnavailable: true)
-        ))) {
-            $0.pages[id: firstPage.id]?.stampsLoading = false
-            $0.pages[id: firstPage.id]?.stampsLoaded = true
-        }
-        await store.receive(.stamp(.supportResolved(false))) {
-            $0.stamp.supported = false
-        }
-        await store.receive(.stamp(.delegate(.unsupportedServerResolved))) {
-            $0.pages[id: secondPage.id]?.stampsLoaded = true
-        }
-        XCTAssertTrue(store.state.showStamps)
-        XCTAssertFalse(store.state.shouldShowStamps)
-    }
-
-    @MainActor
     func testUnsupportedServerKeepsChaptersReadOnly() async {
         configureReaderDefaults()
         let chapter = ArchiveChapter(name: "Opening", page: 1)
@@ -217,6 +190,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let stamp = ArchiveStamp(id: "created-stamp", position: position.rawValue, content: "New comment")
         // The exact value the server receives, rather than the app's own formatter.
         stubAddArchiveStamp(archiveId: "source", page: 4, content: "New comment", position: "25.0,30.0")
+        stubArchiveStampedPages(archiveId: "source", pages: ["4"])
         stubArchiveStamps(archiveId: "source", page: 4, stamps: [stamp])
 
         var initialState = makeState(archiveId: "TANK_test")
@@ -237,6 +211,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         store.exhaustivity = .off(showSkippedAssertions: false)
         await store.send(.stamp(.confirmCreation))
         await store.receive(\.stamp.delegate.created)
+        await store.receive(.stamp(.stampsLoadFinished(succeeded: true)))
         store.exhaustivity = .on
         await store.finish()
 
@@ -244,9 +219,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         XCTAssertNil(store.state.stamp.creationTarget)
         XCTAssertEqual(store.state.stamp.comment, "")
         XCTAssertEqual(store.state.pages[id: page.id]?.stamps, [stamp])
-        XCTAssertEqual(store.state.pages[id: page.id]?.stampsLoaded, true)
         XCTAssertEqual(store.state.pages[id: siblingPage.id]?.stamps, [stamp])
-        XCTAssertEqual(store.state.pages[id: siblingPage.id]?.stampsLoaded, true)
         XCTAssertTrue(store.state.showStamps)
     }
 
@@ -259,6 +232,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let position = ArchiveStampPosition(rawValue: "25,30")!
         let stamp = ArchiveStamp(id: "created-stamp", position: position.rawValue, content: "New comment")
         stubAddArchiveStamp(archiveId: "archive", page: 1, content: "New comment", position: "25.0,30.0")
+        stubArchiveStampedPages(archiveId: "archive", pages: ["1"])
         stub(condition: isHost("localhost")
                 && isPath("/api/archives/archive/stamps/1")
                 && isMethodGET()) { @Sendable _ in
@@ -281,8 +255,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.receive(\.stamp.delegate.created) {
             $0.pages[id: page.id]?.stamps = [stamp]
         }
-        // It also asks the page to load its stamps again later.
-        await store.receive(\.page[id: page.id].loadStamps)
         await store.finish()
         XCTAssertEqual(store.state.pages[id: page.id]?.stamps, [stamp])
         XCTAssertTrue(store.state.errorMessage.isEmpty)
@@ -432,7 +404,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var page = PageFeature.State(archiveId: "archive", pageId: "1", pageNumber: 1)
         page.imageLoaded = true
         page.stamps = [stamp]
-        page.stampsLoaded = true
         initialState.pages = [page]
         let target = StampEditingTarget(
             stampId: "stamp",
@@ -622,7 +593,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var page = PageFeature.State(archiveId: "archive", pageId: "1", pageNumber: 1, pageMode: .normal)
         page.imageLoaded = true
         page.stamps = [stamp]
-        page.stampsLoaded = true
         initialState.pages = [page]
 
         let store = Store(initialState: initialState) {
@@ -672,6 +642,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testUIPageCollectionShowsLoadsAndClearsStampComments() async throws {
         configureReaderDefaults()
         try await configureTestServer()
+        stubArchiveStampedPages(archiveId: "archive", pages: ["1"])
         stubArchiveStamps(archiveId: "archive", page: 1)
 
         var initialState = makeState(progress: 1)
@@ -703,7 +674,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         XCTAssertNil(stampMarker(in: cell, comment: "Comment"))
 
         await store.send(.toggleStampsVisibility).finish()
-        await waitForStampsToLoad(store, pageId: "1")
+        await waitForStampsToLoad(store)
         controller.view.layoutIfNeeded()
         controller.collectionView.layoutIfNeeded()
 
@@ -3412,6 +3383,128 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let splitStore = makeTestStore(initialState: splitState)
         await splitStore.send(.pageLayoutModeChanged(.double))
     }
+
+    @MainActor
+    func testUIPageCollectionLoadsOnlyStampedPagesOnce() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+        let requestedPages = OSAllocatedUnfairLock(initialState: [Int]())
+        stubArchiveStampedPages(archiveId: "archive", pages: ["2"])
+        stubRecordingArchiveStamps(archiveId: "archive", pages: [1, 2, 3], requestedPages: requestedPages)
+
+        var initialState = makeState(progress: 1)
+        initialState.$showStamps = Shared(value: false)
+        initialState.pages = makeDisplayedPageStates(count: 3)
+        let store = makeUIPageCollectionStore(initialState: initialState)
+        let controller = makeMountedPageCollectionController(store: store)
+        await Task.yield()
+
+        await store.send(.toggleStampsVisibility).finish()
+        await waitForStampsToLoad(store)
+        await store.send(.toggleStampsVisibility).finish()
+        await store.send(.toggleStampsVisibility).finish()
+
+        store.send(.requestJump(1, source: .slider))
+        controller.view.layoutIfNeeded()
+        let marker = await waitForStampMarker(in: controller.collectionView, comment: "Comment")
+        XCTAssertNotNil(marker)
+        XCTAssertEqual(requestedPages.withLock { $0 }, [2])
+        XCTAssertTrue(store.stamp.loaded)
+        XCTAssertTrue(store.pages[0].stamps.isEmpty)
+        XCTAssertEqual(store.pages[1].stamps.count, 1)
+        XCTAssertTrue(store.pages[2].stamps.isEmpty)
+    }
+
+    @MainActor
+    func testExtractTankoubonWithStampsEnabledLoadsStampsPerSourceArchive() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+        let tankId = "TANK_1783084742"
+        let sourceArchives = makeTankSourceArchives(secondPageCount: 2)
+        let chapterFixture = makeTankoubonChapterFixture(tankId: tankId)
+        let stampOne = ArchiveStamp(id: "s1", position: "10,20", content: "First")
+        let stampTwo = ArchiveStamp(id: "s2", position: "30,40", content: "Second")
+        stubTankoubonReader(tankId: tankId, sourceArchives: sourceArchives, sourceTOCs: chapterFixture.sourceTOCs)
+        stubArchiveStampedPages(archiveId: sourceArchives[0].id, pages: ["2"])
+        stubArchiveStampedPages(archiveId: sourceArchives[1].id, pages: ["1"])
+        stubArchiveStamps(archiveId: sourceArchives[0].id, page: 2, stamps: [stampOne])
+        stubArchiveStamps(archiveId: sourceArchives[1].id, page: 1, stamps: [stampTwo])
+
+        var state = makeState(archiveId: tankId, progress: 1)
+        state.$showStamps = Shared(value: true)
+        let database = try makeInMemoryDatabase()
+        let store = makeTestStore(initialState: state) { $0.appDatabase = database }
+        store.exhaustivity = .off(showSkippedAssertions: false)
+
+        await store.send(.extractArchive)
+        await store.receive(\.finishExtracting)
+        await store.receive(\.stamp.delegate.pageStampsLoaded)
+        await store.receive(\.stamp.delegate.pageStampsLoaded)
+        await store.receive(.stamp(.stampsLoadFinished(succeeded: true)))
+        await finishSliderPreviewPrefetch(store)
+
+        XCTAssertTrue(store.state.stamp.loaded)
+        XCTAssertEqual(store.state.pages.map(\.stamps), [[], [stampOne], [stampTwo], []])
+    }
+
+    @MainActor
+    func testStampedPagesUnavailableDisablesStampsForSession() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+        stubArchiveStampedPagesFailure(archiveId: "archive", statusCode: 404)
+
+        var initialState = makeState()
+        initialState.$showStamps = Shared(value: false)
+        initialState.pages = makePageStates(count: 2)
+        let store = makeTestStore(initialState: initialState)
+
+        await store.send(.toggleStampsVisibility) {
+            $0.$showStamps.withLock { $0 = true }
+        }
+        await store.receive(.stamp(.loadStamps(["archive"]))) {
+            $0.stamp.loading = true
+        }
+        await store.receive(.stamp(.supportResolved(false))) {
+            $0.stamp.supported = false
+            $0.stamp.loading = false
+        }
+        XCTAssertFalse(store.state.canUseStamps)
+        XCTAssertFalse(store.state.shouldShowStamps)
+        XCTAssertTrue(store.state.showStamps)
+    }
+
+    @MainActor
+    func testSplitSiblingCopiesLoadedStampsAndCachedArchiveStaysOffline() async throws {
+        configureReaderDefaults(splitWideImage: true)
+        let stamp = ArchiveStamp(id: "s1", position: "25,30", content: "Split note")
+        var splitState = makeState()
+        splitState.$splitImage = SharedReader(value: true)
+        var widePage = PageFeature.State(archiveId: "archive", pageId: "1", pageNumber: 1)
+        widePage.stamps = [stamp]
+        splitState.pages = [widePage]
+        ReaderSplitPageCoordinator.handleSplitResolution(
+            id: widePage.id,
+            shouldDisplayAsSplitPages: true,
+            state: &splitState
+        )
+        XCTAssertEqual(splitState.pages.count, 2)
+        XCTAssertTrue(splitState.pages.allSatisfy { $0.stamps == [stamp] })
+
+        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent("cached-stamp-id")
+        try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: cacheFolder) }
+        FileManager.default.createFile(atPath: cacheFolder.appendingPathComponent("1.jpg").path, contents: Data())
+        var cachedState = makeState(archiveId: "cached-stamp-id", cached: true)
+        cachedState.$showStamps = Shared(value: true)
+        cachedState.stamp.supported = true
+        let store = makeTestStore(initialState: cachedState)
+        store.exhaustivity = .off(showSkippedAssertions: false)
+        await store.send(.loadCached)
+        await finishSliderPreviewPrefetch(store)
+        XCTAssertFalse(store.state.stamp.loading)
+        XCTAssertFalse(store.state.stamp.loaded)
+        XCTAssertFalse(store.state.canUseStamps)
+    }
 }
 
 @MainActor
@@ -3481,12 +3574,35 @@ private func waitForPageToLoad(
 
 @MainActor
 private func waitForStampsToLoad(
-    _ store: StoreOf<ArchiveReaderFeature>,
-    pageId: String
+    _ store: StoreOf<ArchiveReaderFeature>
 ) async {
-    for _ in 0..<500 where store.pages[id: pageId]?.stampsLoaded != true {
+    for _ in 0..<500 where !store.stamp.loaded {
         try? await Task<Never, Never>.sleep(for: .milliseconds(10))
     }
+}
+
+@MainActor
+private func makeUIPageCollectionStore(
+    initialState: ArchiveReaderFeature.State
+) -> StoreOf<ArchiveReaderFeature> {
+    Store(initialState: initialState) {
+        ArchiveReaderFeature()
+    } withDependencies: {
+        $0.continuousClock = ImmediateClock()
+        $0.uuid = .incrementing
+    }
+}
+
+@MainActor
+private func makeMountedPageCollectionController(
+    store: StoreOf<ArchiveReaderFeature>
+) -> UIPageCollectionController {
+    let controller = UIPageCollectionController(store: store)
+    controller.loadViewIfNeeded()
+    controller.collectionView.isPrefetchingEnabled = false
+    controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+    controller.view.layoutIfNeeded()
+    return controller
 }
 
 @MainActor
@@ -4089,6 +4205,29 @@ private func loadedPageState(
     return state
 }
 
+private func stubArchiveStampedPages(archiveId: String, pages: [String]) {
+    let responseData = (try? JSONSerialization.data(withJSONObject: ["result": pages])) ?? Data()
+    stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/stamps")
+            && isMethodGET()
+            && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+        HTTPStubsResponse(data: responseData, statusCode: 200, headers: ["Content-Type": "application/json"])
+    }
+}
+
+private func stubArchiveStampedPagesFailure(archiveId: String, statusCode: Int32) {
+    stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/stamps")
+            && isMethodGET()
+            && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+        HTTPStubsResponse(
+            data: Data("{\"error\":\"stamped pages unavailable\"}".utf8),
+            statusCode: statusCode,
+            headers: ["Content-Type": "application/json"]
+        )
+    }
+}
+
 private func stubArchiveStamps(
     archiveId: String,
     page: Int,
@@ -4116,6 +4255,29 @@ private func stubArchiveStamps(
             statusCode: 200,
             headers: ["Content-Type": "application/json"]
         )
+    }
+}
+
+private func stubRecordingArchiveStamps(
+    archiveId: String,
+    pages: [Int],
+    requestedPages: OSAllocatedUnfairLock<[Int]>
+) {
+    let responseData = (try? JSONSerialization.data(withJSONObject: [
+        "result": [["id": "stamp", "position": "12,34", "content": "Comment"]]
+    ])) ?? Data()
+    for page in pages {
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/stamps/\(page)")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+            requestedPages.withLock { $0.append(page) }
+            return HTTPStubsResponse(
+                data: responseData,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
     }
 }
 
@@ -4270,6 +4432,8 @@ private func makeDirtyReaderState() -> ArchiveReaderFeature.State {
     state.stamp.editingTarget = StampEditingTarget(stampId: "stamp", sourceArchiveId: "one", sourcePageNumber: 3)
     state.stamp.editText = "edit"
     state.stamp.requestInFlight = true
+    state.stamp.loading = true
+    state.stamp.loaded = true
     state.chapter.creationTarget = target
     state.chapter.editingTarget = target
     state.chapter.title = "Chapter"
@@ -4307,7 +4471,6 @@ private func makeStampSiblingPages(
         page.imageLoaded = true
         if !initialStamps.isEmpty {
             page.stamps = initialStamps
-            page.stampsLoaded = true
         }
         return page
     }

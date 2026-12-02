@@ -14,6 +14,12 @@ public struct StampEditingTarget: Equatable, Sendable {
     let sourcePageNumber: Int
 }
 
+private enum StampLoadOutcome {
+    case loaded
+    case failed
+    case stopped
+}
+
 @Reducer public struct ReaderStampFeature: Sendable {
     private let logger = Logger(label: "ReaderStampFeature")
 
@@ -25,6 +31,8 @@ public struct StampEditingTarget: Equatable, Sendable {
         var editText = ""
         var requestInFlight = false
         var supported: Bool?
+        var loading = false
+        var loaded = false
 
         public init() {}
 
@@ -34,11 +42,16 @@ public struct StampEditingTarget: Equatable, Sendable {
             editingTarget = nil
             editText = ""
             requestInFlight = false
+            loading = false
+            loaded = false
         }
     }
 
     public enum Action: Equatable {
         case supportResolved(Bool?)
+        case loadStamps([String])
+        case pageStampsLoaded(sourceArchiveId: String, sourcePageNumber: Int, stamps: [ArchiveStamp])
+        case stampsLoadFinished(succeeded: Bool)
         case creationRequested(target: StampCreationTarget)
         case commentChanged(String)
         case cancelCreation
@@ -58,7 +71,7 @@ public struct StampEditingTarget: Equatable, Sendable {
 
         @CasePathable
         public enum Delegate: Equatable, Sendable {
-            case unsupportedServerResolved
+            case pageStampsLoaded(sourceArchiveId: String, sourcePageNumber: Int, stamps: [ArchiveStamp])
             case created(target: StampCreationTarget, stamp: ArchiveStamp, refreshedStamps: [ArchiveStamp]?)
             case updated(target: StampEditingTarget, content: String)
             case deleted(target: StampEditingTarget)
@@ -69,12 +82,14 @@ public struct StampEditingTarget: Equatable, Sendable {
     @Dependency(\.lanraragiService) var service
 
     public enum CancelId: Sendable {
+        case loading
         case creation
         case mutation
     }
 
     public static func cancelEffects<ParentAction>() -> Effect<ParentAction> {
         .merge(
+            .cancel(id: CancelId.loading),
             .cancel(id: CancelId.creation),
             .cancel(id: CancelId.mutation)
         )
@@ -96,10 +111,24 @@ private extension ReaderStampFeature {
             state.supported = isSupported
             guard isSupported == false else { return .none }
             state.resetTransientState()
-            return .merge(
-                Self.cancelEffects(),
-                .send(.delegate(.unsupportedServerResolved))
+            return Self.cancelEffects()
+        case let .loadStamps(archiveIds):
+            return handleLoadStamps(archiveIds: archiveIds, state: &state)
+        case let .pageStampsLoaded(sourceArchiveId, sourcePageNumber, stamps):
+            guard state.supported != false else { return .none }
+            return .send(
+                .delegate(
+                    .pageStampsLoaded(
+                        sourceArchiveId: sourceArchiveId,
+                        sourcePageNumber: sourcePageNumber,
+                        stamps: stamps
+                    )
+                )
             )
+        case let .stampsLoadFinished(succeeded):
+            state.loading = false
+            state.loaded = succeeded
+            return .none
         case .creationRequested, .commentChanged, .cancelCreation, .confirmCreation,
              .created, .creationFailed:
             return reduceCreation(state: &state, action: action)
@@ -109,6 +138,72 @@ private extension ReaderStampFeature {
         case .delegate:
             return .none
         }
+    }
+
+    func handleLoadStamps(archiveIds: [String], state: inout State) -> Effect<Action> {
+        guard state.supported != false, !state.loading, !state.loaded else { return .none }
+        var seenIds = Set<String>()
+        let uniqueIds = archiveIds.filter { seenIds.insert($0).inserted }
+        guard !uniqueIds.isEmpty else { return .none }
+        state.loading = true
+        return .run { send in
+            await loadAllArchiveStamps(archiveIds: uniqueIds, send: send)
+        }
+        .cancellable(id: CancelId.loading, cancelInFlight: true)
+    }
+
+    func loadAllArchiveStamps(archiveIds: [String], send: Send<Action>) async {
+        var allSucceeded = true
+        for archiveId in archiveIds {
+            switch await loadArchiveStamps(archiveId: archiveId, send: send) {
+            case .loaded:
+                break
+            case .failed:
+                allSucceeded = false
+            case .stopped:
+                return
+            }
+        }
+        guard !Task.isCancelled else { return }
+        await send(.stampsLoadFinished(succeeded: allSucceeded))
+    }
+
+    func loadArchiveStamps(archiveId: String, send: Send<Action>) async -> StampLoadOutcome {
+        let pages: Set<Int>
+        do {
+            pages = try await service.retrieveStampedPages(id: archiveId).value.pages
+        } catch {
+            return await handleLoadError(error, context: "archive=\(archiveId)", send: send)
+        }
+        var outcome: StampLoadOutcome = .loaded
+        for page in pages.sorted() {
+            do {
+                let stamps = try await service.retrieveStamps(id: archiveId, page: page).value.result
+                await send(.pageStampsLoaded(sourceArchiveId: archiveId, sourcePageNumber: page, stamps: stamps))
+            } catch {
+                let pageOutcome = await handleLoadError(
+                    error,
+                    context: "archive=\(archiveId) page=\(page)",
+                    send: send
+                )
+                if pageOutcome == .stopped { return .stopped }
+                outcome = .failed
+            }
+        }
+        return outcome
+    }
+
+    func handleLoadError(_ error: Error, context: String, send: Send<Action>) async -> StampLoadOutcome {
+        if error is CancellationError || Task.isCancelled {
+            return .stopped
+        }
+        if error.asAFError?.responseCode == 404 {
+            logger.warning("stamps endpoint unavailable. \(context)")
+            await send(.supportResolved(false))
+            return .stopped
+        }
+        logger.warning("failed to load stamps. \(context) \(error.localizedDescription)")
+        return .failed
     }
 
     func reduceCreation(state: inout State, action: Action) -> Effect<Action> {

@@ -288,9 +288,6 @@ class UIPageCell: UICollectionViewCell {
         scrollView.zoomScale = 1.0
         scrollView.setContentOffset(.zero, animated: false)
         setupObserve(store: store)
-        if showsStamps {
-            store.send(.loadStamps)
-        }
     }
 
     @objc private func handleStampLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -332,7 +329,6 @@ class UIPageCell: UICollectionViewCell {
         self.showsStamps = showsStamps
         stampOverlayView.isHidden = !showsStamps
         if showsStamps {
-            store?.send(.loadStamps)
             updateStampOverlay()
         }
     }

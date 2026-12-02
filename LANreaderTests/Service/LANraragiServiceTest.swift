@@ -272,6 +272,34 @@ class LANraragiServiceTest: LANreaderTestCase {
         )
     }
 
+    func testRetrieveStampedPagesDecodesPageNumbers() async throws {
+        try await configureVerifiedClient()
+        let response = Data(#"{"result":["1","3","5"]}"#.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/stamps")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+            HTTPStubsResponse(data: response, statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+
+        let actual = try await service.retrieveStampedPages(id: archiveId).value
+        XCTAssertEqual(actual.pages, [1, 3, 5])
+    }
+
+    func testRetrieveStampedPagesDecodesEmptyResult() async throws {
+        try await configureVerifiedClient()
+        let response = Data(#"{"result":[]}"#.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/\(archiveId)/stamps")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+            HTTPStubsResponse(data: response, statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+
+        let actual = try await service.retrieveStampedPages(id: archiveId).value
+        XCTAssertTrue(actual.pages.isEmpty)
+    }
+
     func testAddStampUsesPutQueryContract() async throws {
         try await configureVerifiedClient()
 

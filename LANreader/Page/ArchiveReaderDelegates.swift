@@ -1,6 +1,25 @@
 import ComposableArchitecture
+import OrderedCollections
 
 extension ArchiveReaderFeature {
+    func loadStampsIfNeeded(state: State) -> Effect<Action> {
+        guard state.shouldShowStamps,
+              !state.stamp.loading,
+              !state.stamp.loaded,
+              !state.pages.isEmpty else {
+            return .none
+        }
+        var ids = OrderedSet<String>()
+        if let currentPage = state.currentPage, !currentPage.cached {
+            ids.append(currentPage.sourceArchiveId)
+        }
+        for page in state.pages where !page.cached {
+            ids.append(page.sourceArchiveId)
+        }
+        guard !ids.isEmpty else { return .none }
+        return .send(.stamp(.loadStamps(Array(ids))))
+    }
+
     func handleCreateStampRequested(
         pageId: String,
         position: ArchiveStampPosition,
@@ -72,11 +91,13 @@ extension ArchiveReaderFeature {
         state: inout State
     ) -> Effect<Action> {
         switch action {
-        case .unsupportedServerResolved:
-            for pageId in state.pages.ids {
-                state.pages[id: pageId]?.stampsLoading = false
-                state.pages[id: pageId]?.stampsLoaded = true
-            }
+        case let .pageStampsLoaded(sourceArchiveId, sourcePageNumber, stamps):
+            applyPageStamps(
+                sourceArchiveId: sourceArchiveId,
+                sourcePageNumber: sourcePageNumber,
+                stamps: stamps,
+                state: &state
+            )
             return .none
         case let .created(target, stamp, refreshedStamps):
             return applyCreatedStamp(target: target, stamp: stamp, refreshedStamps: refreshedStamps, state: &state)
@@ -89,6 +110,22 @@ extension ArchiveReaderFeature {
         case let .errorOccurred(message):
             state.errorMessage = message
             return .none
+        }
+    }
+
+    private func applyPageStamps(
+        sourceArchiveId: String,
+        sourcePageNumber: Int,
+        stamps: [ArchiveStamp],
+        state: inout State
+    ) {
+        for pageId in state.pages.ids {
+            guard let page = state.pages[id: pageId],
+                  page.sourceArchiveId == sourceArchiveId,
+                  page.sourcePageNumber == sourcePageNumber else {
+                continue
+            }
+            state.pages[id: pageId]?.stamps = stamps
         }
     }
 
@@ -108,21 +145,12 @@ extension ArchiveReaderFeature {
         for pageId in matchingPageIds {
             if let refreshedStamps {
                 state.pages[id: pageId]?.stamps = refreshedStamps
-                state.pages[id: pageId]?.stampsLoaded = true
-                state.pages[id: pageId]?.stampsLoading = false
-            } else {
-                if state.pages[id: pageId]?.stamps.contains(stamp) == false {
-                    state.pages[id: pageId]?.stamps.append(stamp)
-                }
-                state.pages[id: pageId]?.stampsLoaded = false
-                state.pages[id: pageId]?.stampsLoading = false
+            } else if state.pages[id: pageId]?.stamps.contains(stamp) == false {
+                state.pages[id: pageId]?.stamps.append(stamp)
             }
         }
         state.$showStamps.withLock { $0 = true }
-        guard refreshedStamps == nil else { return .none }
-        return .merge(matchingPageIds.map { pageId in
-            .send(.page(.element(id: pageId, action: .loadStamps)))
-        })
+        return loadStampsIfNeeded(state: state)
     }
 
     private func applyUpdatedStamp(

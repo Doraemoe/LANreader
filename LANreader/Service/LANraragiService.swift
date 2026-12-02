@@ -592,6 +592,12 @@ actor LANraragiService {
 }
 
 extension LANraragiService {
+    func retrieveStampedPages(id: String) async -> DataTask<ArchiveStampedPagesResponse> {
+        session.request("\(url)/api/archives/\(id)/stamps", method: .get)
+            .validate(statusCode: 200...200)
+            .serializingDecodable(ArchiveStampedPagesResponse.self)
+    }
+
     func backgroupFetchArchivePage(page: String, archiveId: String, pageNumber: Int) {
         var request = URLRequest(url: resolveArchivePageURL(page: page))
         request.setValue("Bearer \(authInterceptor.encodedApiKey())", forHTTPHeaderField: "Authorization")

@@ -58,6 +58,14 @@ struct ArchiveStampsResponse: Decodable, Equatable, Sendable {
     let result: [ArchiveStamp]
 }
 
+struct ArchiveStampedPagesResponse: Decodable, Equatable, Sendable {
+    let result: [String]
+
+    var pages: Set<Int> {
+        Set(result.compactMap(Int.init))
+    }
+}
+
 struct AddStampResponse: Decodable, Equatable, Sendable {
     let stampId: String?
     let success: Int
