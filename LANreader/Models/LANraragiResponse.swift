@@ -406,6 +406,7 @@ struct JobResult: Decodable {
 
 struct ServerInfo: Decodable {
     let archivesPerPage: Int
+    let authenticatedProgress: Bool?
     let debugMode: Bool
     let hasPassword: Bool
     let motd: String
@@ -414,6 +415,40 @@ struct ServerInfo: Decodable {
     let serverTracksProgress: Bool
     let version: String
     let versionName: String
+
+    private enum CodingKeys: String, CodingKey {
+        case archivesPerPage
+        case authenticatedProgress
+        case debugMode
+        case hasPassword
+        case motd
+        case name
+        case nofunMode
+        case serverTracksProgress
+        case version
+        case versionName
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.archivesPerPage = try container.decodeFlexibleInt(forKey: .archivesPerPage)
+        self.authenticatedProgress = try container.decodeFlexibleBoolIfPresent(forKey: .authenticatedProgress)
+        self.debugMode = try container.decodeFlexibleBool(forKey: .debugMode)
+        self.hasPassword = try container.decodeFlexibleBool(forKey: .hasPassword)
+        self.motd = try container.decode(String.self, forKey: .motd)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.nofunMode = try container.decodeFlexibleBool(forKey: .nofunMode)
+        self.serverTracksProgress = try container.decodeFlexibleBool(forKey: .serverTracksProgress)
+        self.version = try container.decode(String.self, forKey: .version)
+        self.versionName = try container.decode(String.self, forKey: .versionName)
+    }
+
+    func supportsServerProgress(apiKey: String) -> Bool {
+        if authenticatedProgress == true {
+            return !hasPassword || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return serverTracksProgress
+    }
 }
 
 extension QueueUrlDownloadResponse {
@@ -517,6 +552,47 @@ private extension KeyedDecodingContainer {
         throw DecodingError.typeMismatch(
             String.self,
             .init(codingPath: codingPath + [key], debugDescription: "Expected String or Int for pinned field")
+        )
+    }
+
+    func decodeFlexibleBool(forKey key: Key) throws -> Bool {
+        if let value = try decodeFlexibleBoolIfPresent(forKey: key) {
+            return value
+        }
+
+        throw DecodingError.typeMismatch(
+            Bool.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Bool, Int, or boolean String")
+        )
+    }
+
+    func decodeFlexibleBoolIfPresent(forKey key: Key) throws -> Bool? {
+        guard contains(key), !(try decodeNil(forKey: key)) else {
+            return nil
+        }
+
+        if let boolValue = try? decode(Bool.self, forKey: key) {
+            return boolValue
+        }
+
+        if let intValue = try? decode(Int.self, forKey: key) {
+            return intValue != 0
+        }
+
+        if let stringValue = try? decode(String.self, forKey: key) {
+            switch stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1":
+                return true
+            case "false", "0":
+                return false
+            default:
+                break
+            }
+        }
+
+        throw DecodingError.typeMismatch(
+            Bool.self,
+            .init(codingPath: codingPath + [key], debugDescription: "Expected Bool, Int, or boolean String")
         )
     }
 

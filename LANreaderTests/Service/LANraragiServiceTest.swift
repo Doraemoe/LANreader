@@ -48,6 +48,79 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(actual.hasPassword, true)
     }
 
+    func testGetServerInfoDecodesLegacyIntegerBooleansAndAuthProgress() async throws {
+        let legacyBody = Data("""
+        {
+          "archives_per_page": 50,
+          "authenticated_progress": 1,
+          "debug_mode": 0,
+          "has_password": 1,
+          "motd": "",
+          "name": "Legacy",
+          "nofun_mode": 0,
+          "server_tracks_progress": 0,
+          "version": "0.8.9",
+          "version_name": "Legacy"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: legacyBody,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let actual = try await service.verifyClient(url: url, apiKey: "newKey")
+        XCTAssertEqual(actual.archivesPerPage, 50)
+        XCTAssertEqual(actual.authenticatedProgress, true)
+        XCTAssertEqual(actual.debugMode, false)
+        XCTAssertEqual(actual.hasPassword, true)
+        XCTAssertEqual(actual.nofunMode, false)
+        XCTAssertEqual(actual.serverTracksProgress, false)
+        XCTAssertTrue(actual.supportsServerProgress(apiKey: "newKey"))
+        XCTAssertFalse(actual.supportsServerProgress(apiKey: ""))
+    }
+
+    func testStartupCheckRefreshesServerProgressPreference() async throws {
+        UserDefaults.standard.set(false, forKey: SettingsKey.serverProgress)
+        UserDefaults.standard.set(url, forKey: SettingsKey.lanraragiUrl)
+        UserDefaults.standard.set(apiKey, forKey: SettingsKey.lanraragiApiKey)
+
+        let body = Data("""
+        {
+          "archives_per_page": 100,
+          "authenticated_progress": true,
+          "debug_mode": false,
+          "has_password": true,
+          "motd": "",
+          "name": "LANraragi",
+          "nofun_mode": false,
+          "server_tracks_progress": false,
+          "version": "0.9.80",
+          "version_name": "Test"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { _ in
+            HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        await service.checkServerVersionAtStartup()
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
+
+        UserDefaults.standard.set("", forKey: SettingsKey.lanraragiApiKey)
+        await service.checkServerVersionAtStartup()
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
+    }
+
     func testVerifyingAnotherServerSendsLaterRequestsThereWithItsKey() async throws {
         try await configureVerifiedClient()
         stub(condition: isHost("other.example")

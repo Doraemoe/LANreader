@@ -111,6 +111,10 @@ actor LANraragiService {
         do {
             let result = try await fetchServerInfo(url: storedUrl, apiKey: storedApiKey)
             updateServerCapabilities(serverVersion: result.serverInfo.version)
+            UserDefaults.standard.set(
+                result.serverInfo.supportsServerProgress(apiKey: storedApiKey),
+                forKey: SettingsKey.serverProgress
+            )
         } catch {
             Self.logger.warning("Failed to check server version at startup: \(error.localizedDescription)")
         }

@@ -63,11 +63,7 @@ import Logging
                     let serverInfo = try await lanraragiService.verifyClient(
                         url: state.formUrl, apiKey: state.formKey
                     )
-                    if serverInfo.serverTracksProgress {
-                        await send(.setServerProgress(true))
-                    } else {
-                        await send(.setServerProgress(false))
-                    }
+                    await send(.setServerProgress(serverInfo.supportsServerProgress(apiKey: state.formKey)))
                     await send(.setLanraragiApiKey(state.formKey))
                     await send(.setLanraragiUrl(state.formUrl))
                     await send(.saveComplate)
