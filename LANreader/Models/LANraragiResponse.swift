@@ -445,6 +445,9 @@ struct ServerInfo: Decodable {
         self.versionName = try container.decode(String.self, forKey: .versionName)
     }
 
+    // Upstream LANraragi (`Archive.pm` / `Tankoubon.pm`) allows authenticated progress writes even
+    // when `server_tracks_progress` is false (`enable_localprogress && !enable_authprogress`), and
+    // `is_logged_in_api` (`Login.pm`) accepts requests without an API key when `hasPassword` is false.
     func supportsServerProgress(apiKey: String) -> Bool {
         if authenticatedProgress == true {
             return !hasPassword || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -95,7 +95,10 @@ actor LANraragiService {
         self.url = url
         self.authInterceptor = result.interceptor
         self.session = result.session
-        updateServerCapabilities(serverInfo: result.serverInfo, apiKey: apiKey)
+        updateServerCapabilities(
+            serverVersion: result.serverInfo.version,
+            supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: apiKey)
+        )
         return result.serverInfo
     }
 
@@ -110,25 +113,23 @@ actor LANraragiService {
 
         do {
             let result = try await fetchServerInfo(url: storedUrl, apiKey: storedApiKey)
-            updateServerCapabilities(serverInfo: result.serverInfo, apiKey: storedApiKey)
+            updateServerCapabilities(
+                serverVersion: result.serverInfo.version,
+                supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: storedApiKey)
+            )
         } catch {
             Self.logger.warning("Failed to check server version at startup: \(error.localizedDescription)")
         }
     }
 
-    func updateServerCapabilities(serverInfo: ServerInfo, apiKey: String) {
-        updateServerCapabilities(serverVersion: serverInfo.version)
-        UserDefaults.standard.set(
-            serverInfo.supportsServerProgress(apiKey: apiKey),
-            forKey: SettingsKey.serverProgress
-        )
-    }
-
-    func updateServerCapabilities(serverVersion: String) {
+    func updateServerCapabilities(serverVersion: String, supportsServerProgress: Bool? = nil) {
         self.serverVersion = serverVersion
         self.useNewAPI = Self.compareVersions(serverVersion, isAtLeast: Self.newAPIMinVersion)
         self.supportsStamps = Self.compareVersions(serverVersion, isAtLeast: Self.stampsMinVersion)
         self.supportsChapterMutations = self.useNewAPI
+        if let supportsServerProgress {
+            UserDefaults.standard.set(supportsServerProgress, forKey: SettingsKey.serverProgress)
+        }
         let supportsStamps = self.supportsStamps == true
         Self.logger.info(
             "Server version: \(serverVersion), using new API: \(self.useNewAPI), supports stamps: \(supportsStamps)"
