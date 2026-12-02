@@ -547,7 +547,13 @@ actor LANraragiService {
     }
 
     func databaseStats() async -> DataTask<[StatsResponse]> {
-        session.request("\(url)/api/database/stats", method: .get)
+        let parameters: [String: String] = useNewAPI ? ["hide_excluded_namespaces": "true"] : [:]
+        return session.request(
+            "\(url)/api/database/stats",
+            method: .get,
+            parameters: parameters,
+            encoding: URLEncoding.queryString
+        )
             .validate(statusCode: 200...200)
             .serializingDecodable([StatsResponse].self)
     }

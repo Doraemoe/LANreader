@@ -918,6 +918,7 @@ class LANraragiServiceTest: LANreaderTestCase {
 
         stub(condition: isHost("localhost")
                 && isPath("/api/database/stats")
+                && hasExactQuery(["hide_excluded_namespaces": "true"])
                 && isMethodGET()
                 && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
             HTTPStubsResponse(
@@ -932,6 +933,36 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(actual[0].namespace, "")
         XCTAssertEqual(actual[0].text, "artbook")
         XCTAssertEqual(actual[0].weight, "3")
+    }
+
+    func testDatabaseStatsOmitsHideExcludedNamespacesOnLegacyServer() async throws {
+        try await configureTestServer(version: TestServer.legacyVersion)
+
+        let body = Data("""
+        [
+          {
+            "namespace": "source",
+            "text": "https://example.com",
+            "weight": 1
+          }
+        ]
+        """.utf8)
+
+        stub(condition: isHost("localhost")
+                && isPath("/api/database/stats")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { request in
+            XCTAssertNil(request.url?.query)
+            return HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        let actual = try await service.databaseStats().value
+        XCTAssertEqual(actual.count, 1)
+        XCTAssertEqual(actual[0].namespace, "source")
     }
 
     func testCheckJobStatusAllowsStringId() async throws {

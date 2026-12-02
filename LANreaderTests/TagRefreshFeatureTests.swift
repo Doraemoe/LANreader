@@ -98,6 +98,52 @@ final class TagRefreshFeatureTests: LANreaderTestCase {
         XCTAssertEqual(try database.popularTag().map(\.tag), ["artist:original"])
         XCTAssertEqual(store.state.lastTagRefresh, timestamp)
     }
+
+    @MainActor
+    func testRefreshPreservesServerReturnedTagsOnModernServer() async throws {
+        try await configureTestServer(version: TestServer.currentVersion)
+        let database = try makeTagRefreshDatabase()
+        let store = makeTagRefreshStore(database: database)
+        stub(condition: isHost("localhost")
+                && isPath("/api/database/stats")
+                && hasExactQuery(["hide_excluded_namespaces": "true"])) { @Sendable _ in
+            HTTPStubsResponse(
+                data: Data("""
+                [
+                  {"namespace":"","text":"artbook","weight":"5"},
+                  {"namespace":"source","text":"example","weight":"2"}
+                ]
+                """.utf8),
+                statusCode: 200, headers: ["Content-Type": "application/json"]
+            )
+        }
+        stub(condition: isHost("localhost") && isPath("/api/search")) { @Sendable _ in
+            HTTPStubsResponse(
+                data: Data(#"{"data":[],"recordsFiltered":0,"recordsTotal":0}"#.utf8),
+                statusCode: 200, headers: ["Content-Type": "application/json"]
+            )
+        }
+
+        await store.send(.load)
+        await store.receive(.tagsRefreshed)
+        await store.finish()
+
+        XCTAssertEqual(try database.popularTag().map(\.tag), ["artbook", "source:example"])
+    }
+
+    @MainActor
+    func testRefreshFiltersLegacyExcludedNamespacesOnLegacyServer() async throws {
+        try await configureTestServer(version: TestServer.legacyVersion)
+        let database = try makeTagRefreshDatabase()
+        let store = makeTagRefreshStore(database: database)
+        stubTagRefresh(expectedHideExcludedNamespaces: nil)
+
+        await store.send(.load)
+        await store.receive(.tagsRefreshed)
+        await store.finish()
+
+        XCTAssertEqual(try database.popularTag().map(\.tag), ["artbook", "artist:blocked"])
+    }
 }
 
 @MainActor
@@ -119,11 +165,18 @@ private func makeTagRefreshDatabase(writer: DatabaseQueue? = nil) throws -> AppD
     return database
 }
 
-private func stubTagRefresh(statusCode: Int32 = 200, onRequest: @escaping @Sendable () -> Void = {}) {
+private func stubTagRefresh(
+    statusCode: Int32 = 200,
+    expectedHideExcludedNamespaces: String? = "true",
+    onRequest: @escaping @Sendable () -> Void = {}
+) {
     stub(condition: isHost("localhost") && isPath("/api/database/stats")) { @Sendable request in
         onRequest()
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer YXBpS2V5")
+        let queryItems = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+        let actualParam = queryItems?.first { $0.name == "hide_excluded_namespaces" }?.value
+        XCTAssertEqual(actualParam, expectedHideExcludedNamespaces)
         return HTTPStubsResponse(
             data: Data("""
             [

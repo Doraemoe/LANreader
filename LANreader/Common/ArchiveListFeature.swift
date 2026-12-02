@@ -407,7 +407,11 @@ extension ArchiveListFeature {
         return .run(priority: .utility) { send in
             do {
                 let response = try await service.databaseStats().value
-                let tags = response.filter { !["date_added", "source"].contains($0.namespace) }.map { tag in
+                let usesServerExcludedNamespaces = await service.useNewAPI
+                let filtered = usesServerExcludedNamespaces
+                    ? response
+                    : response.filter { !["date_added", "source"].contains($0.namespace) }
+                let tags = filtered.map { tag in
                     TagItem(
                         tag: tag.namespace.isEmpty ? tag.text : "\(tag.namespace):\(tag.text)",
                         count: Int(tag.weight) ?? 1
