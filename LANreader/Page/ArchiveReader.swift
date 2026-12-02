@@ -169,7 +169,7 @@ import Logging
                 guard state.canUseStamps else { return .none }
                 let showsStamps = !state.showStamps
                 state.$showStamps.withLock { $0 = showsStamps }
-                return .none
+                return loadStampsIfNeeded(state: state)
             case let .createStampRequested(pageId, position):
                 return handleCreateStampRequested(pageId: pageId, position: position, state: state)
             case let .editStampRequested(pageId, stamp):
@@ -248,8 +248,6 @@ import Logging
             case let .setError(message):
                 state.errorMessage = message
                 return .none
-            case .page(.element(id: _, action: .stampsLoadFailed(endpointUnavailable: true))):
-                return .send(.stamp(.supportResolved(false)))
             case let .page(.element(id: id, action: .storedImageResolved(shouldDisplayAsSplitPages))):
                 ReaderSplitPageCoordinator.handleSplitResolution(
                     id: id,
@@ -517,7 +515,8 @@ private extension ArchiveReaderFeature {
         return .merge(
             .send(.requestJump(state.currentPageIndex, source: .initialRestore)),
             .send(.primePageAspectRatios),
-            .send(.sliderPreview(.prepareThumbnails))
+            .send(.sliderPreview(.prepareThumbnails)),
+            loadStampsIfNeeded(state: state)
         )
     }
 

@@ -2,6 +2,7 @@ import XCTest
 import ComposableArchitecture
 import OHHTTPStubs
 import OHHTTPStubsSwift
+import os
 @testable import LANreader
 
 final class ReaderStampPositioningTests: LANreaderTestCase {
@@ -87,111 +88,6 @@ final class ReaderStampTests: LANreaderTestCase {
         UserDefaults.standard.removeObject(forKey: SettingsKey.lanraragiApiKey)
         HTTPStubs.removeAllStubs()
         super.tearDown()
-    }
-
-    @MainActor
-    func testCachedPageDoesNotLoadStampsFromServer() async {
-        let store = TestStore(
-            initialState: PageFeature.State(
-                archiveId: "archive",
-                pageId: "1",
-                pageNumber: 1,
-                cached: true
-            )
-        ) {
-            PageFeature()
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.loadStamps)
-    }
-
-    @MainActor
-    func testPageLoadsStampsUsingSourceArchiveAndPage() async throws {
-        try await configureTestServer()
-        let stamp = ArchiveStamp(id: "stamp", position: "12,34", content: "Comment")
-        stubArchiveStamps(archiveId: "source", page: 4)
-        let store = TestStore(
-            initialState: PageFeature.State(
-                archiveId: "tank",
-                pageId: "page",
-                pageNumber: 8,
-                sourceArchiveId: "source",
-                sourcePageNumber: 4
-            )
-        ) {
-            PageFeature()
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.loadStamps) {
-            $0.stampsLoading = true
-        }
-        await store.receive(.stampsLoaded([stamp])) {
-            $0.stamps = [stamp]
-            $0.stampsLoading = false
-            $0.stampsLoaded = true
-        }
-    }
-
-    @MainActor
-    func testPageRetriesStampsAfterTransientFailure() async throws {
-        try await configureTestServer()
-        stubArchiveStampsFailure(archiveId: "archive", page: 1, statusCode: 500)
-        let store = TestStore(
-            initialState: PageFeature.State(
-                archiveId: "archive",
-                pageId: "1",
-                pageNumber: 1
-            )
-        ) {
-            PageFeature()
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.loadStamps) {
-            $0.stampsLoading = true
-        }
-        await store.receive(.stampsLoadFailed(endpointUnavailable: false)) {
-            $0.stampsLoading = false
-        }
-
-        stubArchiveStamps(archiveId: "archive", page: 1)
-        await store.send(.loadStamps) {
-            $0.stampsLoading = true
-        }
-        await store.receive(.stampsLoaded([
-            ArchiveStamp(id: "stamp", position: "12,34", content: "Comment")
-        ])) {
-            $0.stamps = [ArchiveStamp(id: "stamp", position: "12,34", content: "Comment")]
-            $0.stampsLoading = false
-            $0.stampsLoaded = true
-        }
-    }
-
-    @MainActor
-    func testPageDoesNotRetryUnavailableStampsEndpoint() async throws {
-        try await configureTestServer()
-        stubArchiveStampsFailure(archiveId: "archive", page: 1, statusCode: 404)
-        let store = TestStore(
-            initialState: PageFeature.State(
-                archiveId: "archive",
-                pageId: "1",
-                pageNumber: 1
-            )
-        ) {
-            PageFeature()
-        }
-        store.timeout = .seconds(5)
-
-        await store.send(.loadStamps) {
-            $0.stampsLoading = true
-        }
-        await store.receive(.stampsLoadFailed(endpointUnavailable: true)) {
-            $0.stampsLoading = false
-            $0.stampsLoaded = true
-        }
-        await store.send(.loadStamps)
     }
 
     @MainActor
@@ -414,18 +310,21 @@ final class ReaderStampTests: LANreaderTestCase {
     }
 
     @MainActor
-    func testUnsupportedServerResetsDraftAndEmitsDelegate() async {
+    func testUnsupportedServerResetsDraft() async {
         var initialState = ReaderStampFeature.State()
         initialState.comment = "draft"
         initialState.editText = "edit"
+        initialState.loading = true
+        initialState.loaded = true
         let store = makeStampTestStore(initialState: initialState)
 
         await store.send(.supportResolved(false)) {
             $0.supported = false
             $0.comment = ""
             $0.editText = ""
+            $0.loading = false
+            $0.loaded = false
         }
-        await store.receive(.delegate(.unsupportedServerResolved))
     }
 
     @MainActor
@@ -455,8 +354,79 @@ final class ReaderStampTests: LANreaderTestCase {
             $0.supported = false
             $0.requestInFlight = false
         }
-        await store.receive(.delegate(.unsupportedServerResolved))
         await store.finish()
+    }
+
+    @MainActor
+    func testLoadStampsFetchesOnlyStampedPagesAndMarksLoaded() async throws {
+        try await configureTestServer()
+        let stamp = ArchiveStamp(id: "stamp", position: "12,34", content: "Comment")
+        stubArchiveStampedPages(archiveId: "one", pages: ["2"])
+        stubArchiveStampedPages(archiveId: "two", pages: [])
+        stubArchiveStamps(archiveId: "one", page: 2, stamps: [stamp])
+        let store = makeStampTestStore(initialState: ReaderStampFeature.State())
+
+        await store.send(.loadStamps(["one", "two", "one"])) {
+            $0.loading = true
+        }
+        await store.receive(.pageStampsLoaded(sourceArchiveId: "one", sourcePageNumber: 2, stamps: [stamp]))
+        await store.receive(.delegate(.pageStampsLoaded(
+            sourceArchiveId: "one", sourcePageNumber: 2, stamps: [stamp]
+        )))
+        await store.receive(.stampsLoadFinished(succeeded: true)) {
+            $0.loading = false
+            $0.loaded = true
+        }
+        await store.send(.loadStamps(["one", "two"]))
+    }
+
+    @MainActor
+    func testLoadStamps404StopsRemainingAndMarksUnsupported() async throws {
+        try await configureTestServer()
+        let secondCalled = OSAllocatedUnfairLock(initialState: false)
+        stubArchiveStampedPagesFailure(archiveId: "one", statusCode: 404)
+        stub(condition: isHost("localhost") && isPath("/api/archives/two/stamps")) { @Sendable _ in
+            secondCalled.withLock { $0 = true }
+            return HTTPStubsResponse(jsonObject: ["result": []], statusCode: 200, headers: nil)
+        }
+        let store = makeStampTestStore(initialState: ReaderStampFeature.State())
+
+        await store.send(.loadStamps(["one", "two"])) {
+            $0.loading = true
+        }
+        await store.receive(.supportResolved(false)) {
+            $0.supported = false
+            $0.loading = false
+        }
+        XCTAssertFalse(secondCalled.withLock { $0 })
+    }
+
+    @MainActor
+    func testLoadStampsTransientFailureAllowsRetry() async throws {
+        try await configureTestServer()
+        let stamp = ArchiveStamp(id: "stamp", position: "12,34", content: "Comment")
+        stubArchiveStampedPagesFailure(archiveId: "one", statusCode: 500)
+        stubArchiveStampedPages(archiveId: "two", pages: ["3"])
+        stubArchiveStamps(archiveId: "two", page: 3, stamps: [stamp])
+        let store = makeStampTestStore(initialState: ReaderStampFeature.State())
+
+        await store.send(.loadStamps(["one", "two"])) { $0.loading = true }
+        await store.receive(.pageStampsLoaded(sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]))
+        await store.receive(.delegate(.pageStampsLoaded(
+            sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]
+        )))
+        await store.receive(.stampsLoadFinished(succeeded: false)) { $0.loading = false }
+
+        stubArchiveStampedPages(archiveId: "one", pages: [])
+        await store.send(.loadStamps(["one", "two"])) { $0.loading = true }
+        await store.receive(.pageStampsLoaded(sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]))
+        await store.receive(.delegate(.pageStampsLoaded(
+            sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]
+        )))
+        await store.receive(.stampsLoadFinished(succeeded: true)) {
+            $0.loading = false
+            $0.loaded = true
+        }
     }
 }
 
@@ -469,6 +439,29 @@ private func makeStampTestStore(
     }
     store.timeout = .seconds(5)
     return store
+}
+
+private func stubArchiveStampedPages(archiveId: String, pages: [String]) {
+    let responseData = (try? JSONSerialization.data(withJSONObject: ["result": pages])) ?? Data()
+    stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/stamps")
+            && isMethodGET()
+            && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+        HTTPStubsResponse(data: responseData, statusCode: 200, headers: ["Content-Type": "application/json"])
+    }
+}
+
+private func stubArchiveStampedPagesFailure(archiveId: String, statusCode: Int32) {
+    stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/stamps")
+            && isMethodGET()
+            && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+        HTTPStubsResponse(
+            data: Data("{\"error\":\"stamped pages unavailable\"}".utf8),
+            statusCode: statusCode,
+            headers: ["Content-Type": "application/json"]
+        )
+    }
 }
 
 private func stubArchiveStamps(

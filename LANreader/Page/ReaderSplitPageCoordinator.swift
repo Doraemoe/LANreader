@@ -130,6 +130,7 @@ enum ReaderSplitPageCoordinator {
         insertedPage.imageLoaded = true
         insertedPage.imageAspectRatio = current.imageAspectRatio
         insertedPage.storedImageURL = current.storedImageURL
+        insertedPage.stamps = current.stamps
         // Match by half, not id: the original item keeps its normal id while showing a split half.
         if let existingSiblingId = state.pages.first(where: {
             $0.pageId == current.pageId && $0.id != sourceId && $0.pageMode == siblingMode

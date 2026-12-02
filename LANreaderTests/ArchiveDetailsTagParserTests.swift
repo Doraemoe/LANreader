@@ -506,7 +506,6 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             readerState.stamp.supported = true
             var page = PageFeature.State(archiveId: archive.id, pageId: "/page/1", pageNumber: 1)
             page.imageLoaded = true
-            page.stampsLoaded = true
             readerState.pages = [page]
             var initialState = LibraryFeature.State()
             initialState.path.append(.reader(readerState))
