@@ -74,7 +74,7 @@ Use the repository commands so local development and Continuous Integration (CI)
 
 Install the local verification tools with `brew install swiftlint`.
 
-Architecture invariants, verification tiers, and risk-to-evidence guidelines are documented in [AGENTS.md](AGENTS.md).
+Architecture invariants and verification guidelines are documented in [AGENTS.md](AGENTS.md).
 
 ## Donation
 

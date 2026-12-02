@@ -23,4 +23,4 @@ Start the report with the inspected short SHA, scope, and constraints. Rank wort
 
 ## Implement selected findings
 
-Carry the maintainer's selected items and constraints forward, branching from updated `master` with one reviewable commit per item in one PR by default. Follow `AGENTS.md` (verification, risk-to-evidence expectations, versioning, localization, and `.github/pull_request_template.md`). Confirm suspected bugs with a focused regression test before presenting them as fixes, and follow the maintainer's direction on a separate PR. Return the PR, commit list, exact validation outcomes, and any skipped checks.
+Carry the maintainer's selected items and constraints forward, branching from updated `master` with one reviewable commit per item in one PR by default. Follow `AGENTS.md` (testing, verification, versioning, localization, and `.github/pull_request_template.md`). Confirm suspected bugs with a focused regression test before presenting them as fixes, and follow the maintainer's direction on a separate PR. Return the PR, commit list, exact validation outcomes, and any skipped checks.
