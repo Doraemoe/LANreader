@@ -1,6 +1,22 @@
 import Foundation
 
 enum PageStorage {
+    static let downloadPath = try? FileManager.default.url(
+        for: .cachesDirectory,
+        in: .userDomainMask,
+        appropriateFor: nil,
+        create: true
+    )
+    .appendingPathComponent("current session", conformingTo: .folder)
+
+    static let cachePath = try? FileManager.default.url(
+        for: .documentDirectory,
+        in: .userDomainMask,
+        appropriateFor: nil,
+        create: true
+    )
+    .appendingPathComponent("cached", conformingTo: .folder)
+
     static let legacySessionFolder = try? FileManager.default.url(
         for: .documentDirectory,
         in: .userDomainMask,

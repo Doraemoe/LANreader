@@ -164,6 +164,79 @@ extension SharedReaderKey where Self == InMemoryKey<IdentifiedArrayOf<CategoryIt
   }
 }
 
+public struct ServerConnection: Equatable, Sendable {
+    var url = ""
+    var apiKey = ""
+
+    var isConfigured: Bool {
+        !url.isEmpty
+    }
+
+    static func load(from storage: UserDefaults) -> ServerConnection {
+        ServerConnection(
+            url: storage.string(forKey: SettingsKey.lanraragiUrl) ?? "",
+            apiKey: storage.string(forKey: SettingsKey.lanraragiApiKey) ?? ""
+        )
+    }
+}
+
+public struct ServerCapabilities: Equatable, Sendable {
+    private static let newAPIMinVersion = "0.9.70"
+    private static let stampsMinVersion = "0.9.80"
+
+    // shortcut: Offline startup assumes the new API; revisit if legacy-server recovery is needed.
+    static let offlineDefault = ServerCapabilities(
+        serverVersion: nil,
+        useNewAPI: true,
+        supportsStamps: nil,
+        supportsChapterMutations: nil,
+        supportsServerProgress: nil
+    )
+
+    let serverVersion: String?
+    let useNewAPI: Bool
+    let supportsStamps: Bool?
+    let supportsChapterMutations: Bool?
+    let supportsServerProgress: Bool?
+
+    static func compareVersions(_ version: String, isAtLeast minVersion: String) -> Bool {
+        let versionComponents = version.split(separator: ".").compactMap { Int($0) }
+        let minComponents = minVersion.split(separator: ".").compactMap { Int($0) }
+
+        // Pad arrays to same length with zeros
+        let maxLength = max(versionComponents.count, minComponents.count)
+        let paddedVersion = versionComponents + Array(repeating: 0, count: maxLength - versionComponents.count)
+        let paddedMin = minComponents + Array(repeating: 0, count: maxLength - minComponents.count)
+
+        for (version, minVersion) in zip(paddedVersion, paddedMin) {
+            if version > minVersion { return true }
+            if version < minVersion { return false }
+        }
+        return true // versions are equal
+    }
+}
+
+extension ServerCapabilities {
+    init(serverVersion: String, supportsServerProgress: Bool? = nil) {
+        let useNewAPI = Self.compareVersions(serverVersion, isAtLeast: Self.newAPIMinVersion)
+        let supportsStamps = Self.compareVersions(serverVersion, isAtLeast: Self.stampsMinVersion)
+        self.init(
+            serverVersion: serverVersion,
+            useNewAPI: useNewAPI,
+            supportsStamps: supportsStamps,
+            supportsChapterMutations: useNewAPI,
+            supportsServerProgress: supportsServerProgress
+        )
+    }
+
+    init(serverInfo: ServerInfo, apiKey: String) {
+        self.init(
+            serverVersion: serverInfo.version,
+            supportsServerProgress: serverInfo.supportsServerProgress(apiKey: apiKey)
+        )
+    }
+}
+
 extension SharedReaderKey where Self == InMemoryKey<IdentifiedArrayOf<ArchiveItem>> {
   static var archive: Self {
     inMemory("archive")

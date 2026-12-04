@@ -37,6 +37,8 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
         var selectedTab: TabName = .library
 
         @SharedReader(.appStorage(SettingsKey.lanraragiUrl)) var lanraragiUrl = ""
+        @SharedReader(.appStorage(SettingsKey.lanraragiApiKey)) var lanraragiApiKey = ""
+        @Shared(.appStorage(SettingsKey.serverProgress)) var serverProgress = false
         @SharedReader(.appStorage(SettingsKey.passcode)) var storedPasscode = ""
         @SharedReader(.appStorage(SettingsKey.blurInterfaceWhenInactive)) var blurInterfaceWhenInactive = false
 
@@ -78,6 +80,8 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
 
         case selectTab(TabName)
         case showLockScreen
+        case checkServerVersionAtStartup
+        case serverCapabilitiesResolved(connection: ServerConnection, capabilities: ServerCapabilities)
         case openURL(URL)
         case deepLinkArchiveLoaded(ArchiveItem, cached: Bool)
         case queueUrlDownload(URL)
@@ -113,6 +117,26 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 state.destination = .lockScreen(
                     LockScreenFeature.State(lockState: .normal)
                 )
+                return .none
+            case .checkServerVersionAtStartup:
+                let connection = ServerConnection(url: state.lanraragiUrl, apiKey: state.lanraragiApiKey)
+                guard connection.isConfigured else {
+                    logger.info("No server URL configured, skipping version check")
+                    return .none
+                }
+                return .run { send in
+                    if let capabilities = await service.checkServerVersion(connection: connection) {
+                        await send(.serverCapabilitiesResolved(connection: connection, capabilities: capabilities))
+                    }
+                }
+            case let .serverCapabilitiesResolved(connection, capabilities):
+                let currentConnection = ServerConnection(url: state.lanraragiUrl, apiKey: state.lanraragiApiKey)
+                guard currentConnection == connection else {
+                    return .none
+                }
+                if let supportsServerProgress = capabilities.supportsServerProgress {
+                    state.$serverProgress.withLock { $0 = supportsServerProgress }
+                }
                 return .none
             case .destination(.dismiss):
                 guard let route = state.pendingDeepLink else {

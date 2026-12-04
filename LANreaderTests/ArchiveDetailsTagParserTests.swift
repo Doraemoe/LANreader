@@ -163,7 +163,7 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
         )
         try database.saveCache(&cache)
 
-        let cacheFolder = LANraragiService.cachePath!
+        let cacheFolder = PageStorage.cachePath!
             .appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)

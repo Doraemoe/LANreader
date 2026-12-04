@@ -563,7 +563,7 @@ private extension ArchiveReaderFeature {
         fileURL: URL
     ) -> SliderPreviewFetchResult? {
         var stored = false
-        if let cacheFolder = LANraragiService.cachePath?.appendingPathComponent(archiveId),
+        if let cacheFolder = PageStorage.cachePath?.appendingPathComponent(archiveId),
            let sourceURL = imageService.storedImagePath(folderUrl: cacheFolder, pageNumber: "\(pageNumber)") {
             stored = imageService.generatePreviewImage(
                 sourceUrl: sourceURL,

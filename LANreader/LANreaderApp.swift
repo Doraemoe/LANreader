@@ -4,12 +4,10 @@ import SwiftUI
 import Logging
 import Puppy
 import GRDBQuery
-import Dependencies
 
 @main
 struct LANreaderApp: App {
     @Environment(\.scenePhase) var scenePhase
-    @Dependency(\.lanraragiService) var lanraragiService
 
     let store: StoreOf<AppFeature>
 
@@ -19,13 +17,13 @@ struct LANreaderApp: App {
         do {
             let staleItems = PageStorage.takeStaleItems(
                 temporaryFolder: FileManager.default.temporaryDirectory,
-                sessionFolder: LANraragiService.downloadPath,
+                sessionFolder: PageStorage.downloadPath,
                 legacySessionFolder: PageStorage.legacySessionFolder
             )
             Task.detached(priority: .utility) {
                 PageStorage.remove(staleItems)
             }
-            if let cachePath = LANraragiService.cachePath {
+            if let cachePath = PageStorage.cachePath {
                 try? PageStorage.excludeFromBackup(cachePath)
             }
 
@@ -58,7 +56,7 @@ struct LANreaderApp: App {
             ContentView(store: self.store)
                 .blur(radius: store.blurInterfaceWhenInactive && scenePhase != .active ? 200 : 0)
                 .task { await transactionObserver.start() }
-                .task { await lanraragiService.checkServerVersionAtStartup() }
+                .task { await store.send(.checkServerVersionAtStartup).finish() }
         }
         .databaseContext(.readOnly { AppDatabase.shared.dbReader })
     }

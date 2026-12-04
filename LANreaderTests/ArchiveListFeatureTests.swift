@@ -590,7 +590,9 @@ func makeStubbedPageDownloadService(
     archiveIds: [String]
 ) async throws -> LANraragiService {
     let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
-    _ = try await service.verifyClient(url: "https://localhost", apiKey: "apiKey")
+    _ = try await service.verifyClient(
+        connection: ServerConnection(url: "https://localhost", apiKey: "apiKey")
+    )
     for id in archiveIds {
         stub(condition: isHost("localhost") && isPath("/api/archives/\(id)/page") && isMethodGET()) { @Sendable _ in
             HTTPStubsResponse(data: Data(), statusCode: 404, headers: nil)

@@ -9,31 +9,14 @@ import Dependencies
 import os
 
 actor LANraragiService {
-    public static let downloadPath = try? FileManager.default.url(
-        for: .cachesDirectory,
-        in: .userDomainMask,
-        appropriateFor: nil,
-        create: true
-    )
-    .appendingPathComponent("current session", conformingTo: .folder)
-
-    public static let cachePath = try? FileManager.default.url(
-        for: .documentDirectory,
-        in: .userDomainMask,
-        appropriateFor: nil,
-        create: true
-    )
-    .appendingPathComponent("cached", conformingTo: .folder)
-
     private static let logger = Logger(label: "LANraragiService")
 
-    private static let newAPIMinVersion = "0.9.70"
-    private static let stampsMinVersion = "0.9.80"
+    static let shared = LANraragiService(connection: ServerConnection.load(from: .standard))
 
-    static let shared = LANraragiService()
-
-    private var url = UserDefaults.standard.string(forKey: SettingsKey.lanraragiUrl) ?? ""
-    private var authInterceptor = AuthInterceptor(apiKey: nil)
+    private var connection: ServerConnection
+    private var connectionGeneration: UInt64 = 0
+    private var url: String { connection.url }
+    private var authInterceptor: AuthInterceptor
     private var session: Session
     private let snakeCaseEncoder: JSONDecoder
     private let imageService = ImageService.shared
@@ -43,15 +26,24 @@ actor LANraragiService {
     private let backgroundSessionConfiguration: URLSessionConfiguration?
     private var queuingCacheIDs: Set<String> = []
 
-    // shortcut: Offline startup assumes the new API; revisit if legacy-server recovery is needed.
-    private(set) var useNewAPI: Bool = true
-    private(set) var supportsStamps: Bool?
-    private(set) var supportsChapterMutations: Bool?
-    private(set) var serverVersion: String?
+    private(set) var capabilities: ServerCapabilities
 
-    init(backgroundSessionConfiguration: URLSessionConfiguration? = nil) {
+    var useNewAPI: Bool { capabilities.useNewAPI }
+    var supportsStamps: Bool? { capabilities.supportsStamps }
+    var supportsChapterMutations: Bool? { capabilities.supportsChapterMutations }
+    var serverVersion: String? { capabilities.serverVersion }
+
+    init(
+        connection: ServerConnection = ServerConnection(),
+        capabilities: ServerCapabilities = .offlineDefault,
+        backgroundSessionConfiguration: URLSessionConfiguration? = nil
+    ) {
+        self.connection = connection
+        self.capabilities = capabilities
+        let interceptor = AuthInterceptor(apiKey: connection.apiKey)
+        self.authInterceptor = interceptor
         self.backgroundSessionConfiguration = backgroundSessionConfiguration
-        self.session = Session(interceptor: authInterceptor)
+        self.session = Session(interceptor: interceptor)
         self.snakeCaseEncoder = JSONDecoder()
         self.snakeCaseEncoder.keyDecodingStrategy = .convertFromSnakeCase
     }
@@ -77,10 +69,10 @@ actor LANraragiService {
         return (interceptor, session)
     }
 
-    private func fetchServerInfo(url: String, apiKey: String) async throws -> VerificationResult {
-        let (interceptor, session) = makeSession(apiKey: apiKey)
+    private func fetchServerInfo(connection: ServerConnection) async throws -> VerificationResult {
+        let (interceptor, session) = makeSession(apiKey: connection.apiKey)
         let cacher = ResponseCacher(behavior: .doNotCache)
-        let serverInfo = try await session.request("\(url)/api/info")
+        let serverInfo = try await session.request("\(connection.url)/api/info")
             .cacheResponse(using: cacher)
             .validate(statusCode: 200...200)
             .serializingDecodable(ServerInfo.self, decoder: self.snakeCaseEncoder)
@@ -89,67 +81,52 @@ actor LANraragiService {
         return VerificationResult(interceptor: interceptor, session: session, serverInfo: serverInfo)
     }
 
-    func verifyClient(url: String, apiKey: String) async throws -> ServerInfo {
-        let result = try await fetchServerInfo(url: url, apiKey: apiKey)
+    func verifyClient(connection: ServerConnection) async throws -> ServerInfo {
+        let result = try await fetchServerInfo(connection: connection)
 
-        self.url = url
+        self.connectionGeneration &+= 1
+        self.connection = connection
         self.authInterceptor = result.interceptor
         self.session = result.session
-        updateServerCapabilities(
-            serverVersion: result.serverInfo.version,
-            supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: apiKey)
-        )
+        updateServerCapabilities(ServerCapabilities(serverInfo: result.serverInfo, apiKey: connection.apiKey))
         return result.serverInfo
     }
 
-    func checkServerVersionAtStartup() async {
-        let storedUrl = UserDefaults.standard.string(forKey: SettingsKey.lanraragiUrl) ?? ""
-        let storedApiKey = UserDefaults.standard.string(forKey: SettingsKey.lanraragiApiKey) ?? ""
-
-        guard !storedUrl.isEmpty else {
+    @discardableResult
+    func checkServerVersion(connection: ServerConnection) async -> ServerCapabilities? {
+        guard connection.isConfigured else {
             Self.logger.info("No server URL configured, skipping version check")
-            return
+            return nil
+        }
+        guard !self.connection.isConfigured || self.connection == connection else {
+            Self.logger.info("Active connection already differs from startup target, skipping version check")
+            return nil
         }
 
+        let generation = self.connectionGeneration
         do {
-            let result = try await fetchServerInfo(url: storedUrl, apiKey: storedApiKey)
-            updateServerCapabilities(
-                serverVersion: result.serverInfo.version,
-                supportsServerProgress: result.serverInfo.supportsServerProgress(apiKey: storedApiKey)
-            )
+            let result = try await fetchServerInfo(connection: connection)
+            guard self.connectionGeneration == generation,
+                  !self.connection.isConfigured || self.connection == connection else {
+                Self.logger.info("Active connection changed during startup check, discarding stale result")
+                return nil
+            }
+            let resolved = ServerCapabilities(serverInfo: result.serverInfo, apiKey: connection.apiKey)
+            updateServerCapabilities(resolved)
+            return resolved
         } catch {
             Self.logger.warning("Failed to check server version at startup: \(error.localizedDescription)")
+            return nil
         }
     }
 
-    func updateServerCapabilities(serverVersion: String, supportsServerProgress: Bool? = nil) {
-        self.serverVersion = serverVersion
-        self.useNewAPI = Self.compareVersions(serverVersion, isAtLeast: Self.newAPIMinVersion)
-        self.supportsStamps = Self.compareVersions(serverVersion, isAtLeast: Self.stampsMinVersion)
-        self.supportsChapterMutations = self.useNewAPI
-        if let supportsServerProgress {
-            UserDefaults.standard.set(supportsServerProgress, forKey: SettingsKey.serverProgress)
-        }
-        let supportsStamps = self.supportsStamps == true
+    func updateServerCapabilities(_ capabilities: ServerCapabilities) {
+        self.capabilities = capabilities
+        let version = capabilities.serverVersion ?? "unknown"
+        let supportsStamps = capabilities.supportsStamps == true
         Self.logger.info(
-            "Server version: \(serverVersion), using new API: \(self.useNewAPI), supports stamps: \(supportsStamps)"
+            "Server version: \(version), using new API: \(capabilities.useNewAPI), supports stamps: \(supportsStamps)"
         )
-    }
-
-    private static func compareVersions(_ version: String, isAtLeast minVersion: String) -> Bool {
-        let versionComponents = version.split(separator: ".").compactMap { Int($0) }
-        let minComponents = minVersion.split(separator: ".").compactMap { Int($0) }
-
-        // Pad arrays to same length with zeros
-        let maxLength = max(versionComponents.count, minComponents.count)
-        let paddedVersion = versionComponents + Array(repeating: 0, count: maxLength - versionComponents.count)
-        let paddedMin = minComponents + Array(repeating: 0, count: maxLength - minComponents.count)
-
-        for (version, minVersion) in zip(paddedVersion, paddedMin) {
-            if version > minVersion { return true }
-            if version < minVersion { return false }
-        }
-        return true // versions are equal
     }
 
     func retrieveArchiveThumbnail(id: String, page: Int = 0) async throws -> Data? {
@@ -628,7 +605,7 @@ extension LANraragiService {
                   task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id") == archiveId else { return nil }
             return task.originalRequest?.value(forHTTPHeaderField: "X-Page-Number").flatMap(Int.init)
         }).union(urlSessionDelegate?.activePageNumbers(archiveId: archiveId) ?? [])
-        let folder = Self.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder)
+        let folder = PageStorage.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder)
         let storedPages = imageService.validStoredPageNumbers(folderUrl: folder, totalPages: pages.count)
         // shortcut: Retry assumes unchanged source page order; add a mapping if mutable books need support.
         for (index, page) in pages.enumerated() where !storedPages.contains(index + 1)
@@ -646,7 +623,7 @@ extension LANraragiService {
         where task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id") == archiveId {
             task.cancel()
         }
-        if let folder = Self.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder) {
+        if let folder = PageStorage.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder) {
             try? FileManager.default.removeItem(at: folder)
         }
     }
@@ -657,8 +634,8 @@ final class AuthInterceptor: RequestInterceptor, Sendable {
 
     private let apiKey: String
 
-    init(apiKey: String?) {
-        self.apiKey = apiKey ?? UserDefaults.standard.string(forKey: SettingsKey.lanraragiApiKey) ?? ""
+    init(apiKey: String) {
+        self.apiKey = apiKey
     }
 
     func adapt(_ urlRequest: URLRequest,
@@ -729,7 +706,7 @@ final class URLSessionDelegateHandler: NSObject, URLSessionDelegate, URLSessionD
         if let archiveId = task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id"),
            let pageNumber = task.originalRequest?.value(forHTTPHeaderField: "X-Page-Number"),
            !discardedArchiveIDs.withLock({ $0.contains(archiveId) }),
-           let cachePath = LANraragiService.cachePath {
+           let cachePath = PageStorage.cachePath {
             let folder = cachePath.appendingPathComponent(archiveId, conformingTo: .folder)
             let stored = imageService.storePageImage(
                 imageUrl: location,
