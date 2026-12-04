@@ -3,6 +3,7 @@
 //
 
 import Alamofire
+import ComposableArchitecture
 import XCTest
 import os
 import OHHTTPStubs
@@ -42,7 +43,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                     statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.verifyClient(url: url, apiKey: "newKey")
+        let actual = try await service.verifyClient(connection: ServerConnection(url: url, apiKey: "newKey"))
         XCTAssertEqual(actual.archivesPerPage, 100)
         XCTAssertEqual(actual.debugMode, false)
         XCTAssertEqual(actual.hasPassword, true)
@@ -73,7 +74,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.verifyClient(url: url, apiKey: "newKey")
+        let actual = try await service.verifyClient(connection: ServerConnection(url: url, apiKey: "newKey"))
         XCTAssertEqual(actual.archivesPerPage, 50)
         XCTAssertEqual(actual.authenticatedProgress, true)
         XCTAssertEqual(actual.debugMode, false)
@@ -86,8 +87,6 @@ class LANraragiServiceTest: LANreaderTestCase {
 
     func testStartupCheckRefreshesServerProgressPreference() async throws {
         UserDefaults.standard.set(false, forKey: SettingsKey.serverProgress)
-        UserDefaults.standard.set(url, forKey: SettingsKey.lanraragiUrl)
-        UserDefaults.standard.set(apiKey, forKey: SettingsKey.lanraragiApiKey)
 
         let body = Data("""
         {
@@ -113,12 +112,196 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        await service.checkServerVersionAtStartup()
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
-
-        UserDefaults.standard.set("", forKey: SettingsKey.lanraragiApiKey)
-        await service.checkServerVersionAtStartup()
+        let localService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let withKey = await localService.checkServerVersion(
+            connection: ServerConnection(url: url, apiKey: apiKey)
+        )
+        XCTAssertEqual(withKey?.supportsServerProgress, true)
+        let storedCapabilities = await localService.capabilities
+        XCTAssertEqual(storedCapabilities, withKey)
         XCTAssertFalse(UserDefaults.standard.bool(forKey: SettingsKey.serverProgress))
+
+        let withoutKey = await localService.checkServerVersion(
+            connection: ServerConnection(url: url, apiKey: "")
+        )
+        XCTAssertEqual(withoutKey?.supportsServerProgress, false)
+    }
+
+    @MainActor
+    func testAppFeatureStartupCheckRefreshesServerProgressInAppStorage() async {
+        let suite = "AppFeatureStartup-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let localService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+
+        let unconfiguredStore = makeAppFeatureStartupStore(defaults: defaults, service: localService)
+        await unconfiguredStore.send(.checkServerVersionAtStartup)
+
+        stubStartupInfo(authenticatedProgress: true)
+        defaults.set(url, forKey: SettingsKey.lanraragiUrl)
+        defaults.set(apiKey, forKey: SettingsKey.lanraragiApiKey)
+        defaults.set(false, forKey: SettingsKey.serverProgress)
+
+        let configuredStore = makeAppFeatureStartupStore(defaults: defaults, service: localService)
+        await configuredStore.send(.checkServerVersionAtStartup)
+        let expectedEnabled = ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: true)
+        await configuredStore.receive(\.serverCapabilitiesResolved) {
+            $0.$serverProgress.withLock { $0 = true }
+        }
+        let enabledCapabilities = await localService.capabilities
+        XCTAssertEqual(enabledCapabilities, expectedEnabled)
+        XCTAssertTrue(defaults.bool(forKey: SettingsKey.serverProgress))
+
+        defaults.set("", forKey: SettingsKey.lanraragiApiKey)
+        let noKeyStore = makeAppFeatureStartupStore(defaults: defaults, service: localService)
+        await noKeyStore.send(.checkServerVersionAtStartup)
+        let expectedDisabled = ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: false)
+        await noKeyStore.receive(\.serverCapabilitiesResolved) {
+            $0.$serverProgress.withLock { $0 = false }
+        }
+        let disabledCapabilities = await localService.capabilities
+        XCTAssertEqual(disabledCapabilities, expectedDisabled)
+        XCTAssertFalse(defaults.bool(forKey: SettingsKey.serverProgress))
+    }
+
+    @MainActor
+    private func makeAppFeatureStartupStore(
+        defaults: UserDefaults,
+        service: LANraragiService
+    ) -> TestStoreOf<AppFeature> {
+        let store = withDependencies {
+            $0.defaultAppStorage = defaults
+            $0.lanraragiService = service
+        } operation: {
+            TestStore(initialState: AppFeature.State()) {
+                AppFeature()
+            }
+        }
+        store.timeout = .seconds(5)
+        return store
+    }
+
+    private func stubStartupInfo(authenticatedProgress: Bool) {
+        let body = Data("""
+        {
+          "archives_per_page": 100,
+          "authenticated_progress": \(authenticatedProgress),
+          "debug_mode": false,
+          "has_password": true,
+          "motd": "",
+          "name": "LANraragi",
+          "nofun_mode": false,
+          "server_tracks_progress": false,
+          "version": "0.9.80",
+          "version_name": "Test"
+        }
+        """.utf8)
+        stub(condition: isHost("localhost")
+                && isPath("/api/info")
+                && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+        }
+    }
+
+    func testStaleStartupCheckDoesNotOverwriteVerifiedServerConnectionOrCapabilities() async throws {
+        let oldConnection = ServerConnection(url: "https://old.example", apiKey: "oldKey")
+        let newConnection = ServerConnection(url: "https://new.example", apiKey: "newKey")
+        let localService = LANraragiService(
+            connection: oldConnection,
+            backgroundSessionConfiguration: .ephemeral
+        )
+
+        let started = DispatchSemaphore(value: 0)
+        stubServerInfo(
+            host: "old.example",
+            version: "0.9.60",
+            serverTracksProgress: true,
+            requestDelay: 1.0,
+            started: started
+        )
+        stubServerInfo(host: "new.example", version: "0.9.80", serverTracksProgress: false)
+        stub(condition: isHost("new.example")
+                && isPath("/api/categories")
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer bmV3S2V5")) { @Sendable _ in
+            HTTPStubsResponse(data: Data("[]".utf8), statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+
+        let startupTask = Task {
+            await localService.checkServerVersion(connection: oldConnection)
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+
+        _ = try await localService.verifyClient(connection: newConnection)
+
+        let startupResult = await startupTask.value
+        XCTAssertNil(startupResult)
+        let capabilities = await localService.capabilities
+        XCTAssertEqual(capabilities, ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: false))
+
+        let categories = try await localService.retrieveCategories().value
+        XCTAssertTrue(categories.isEmpty)
+    }
+
+    @MainActor
+    func testAppFeatureIgnoresStaleStartupCapabilitiesAfterConnectionChanges() async {
+        let suite = "AppFeatureStale-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set("https://new.example", forKey: SettingsKey.lanraragiUrl)
+        defaults.set("newKey", forKey: SettingsKey.lanraragiApiKey)
+        defaults.set(false, forKey: SettingsKey.serverProgress)
+
+        let store = makeAppFeatureStartupStore(
+            defaults: defaults,
+            service: LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        )
+        let oldConnection = ServerConnection(url: "https://old.example", apiKey: "oldKey")
+        let staleCapabilities = ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: true)
+
+        await store.send(.serverCapabilitiesResolved(connection: oldConnection, capabilities: staleCapabilities))
+        XCTAssertFalse(store.state.serverProgress)
+        XCTAssertFalse(defaults.bool(forKey: SettingsKey.serverProgress))
+    }
+
+    private func stubServerInfo(
+        host: String,
+        version: String,
+        serverTracksProgress: Bool,
+        requestDelay: TimeInterval = 0,
+        started: DispatchSemaphore? = nil
+    ) {
+        let body = Data("""
+        {
+          "archives_per_page": 100,
+          "debug_mode": false,
+          "has_password": true,
+          "motd": "",
+          "name": "LANraragi",
+          "nofun_mode": false,
+          "server_tracks_progress": \(serverTracksProgress),
+          "version": "\(version)",
+          "version_name": "Test"
+        }
+        """.utf8)
+        stub(condition: isHost(host) && isPath("/api/info") && isMethodGET()) { @Sendable _ in
+            started?.signal()
+            let response = HTTPStubsResponse(
+                data: body,
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"]
+            )
+            if requestDelay > 0 {
+                return response.requestTime(requestDelay, responseTime: 0)
+            }
+            return response
+        }
     }
 
     func testVerifyingAnotherServerSendsLaterRequestsThereWithItsKey() async throws {
@@ -138,7 +321,9 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: Data("[]".utf8), statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        _ = try await service.verifyClient(url: "https://other.example", apiKey: "newKey")
+        _ = try await service.verifyClient(
+            connection: ServerConnection(url: "https://other.example", apiKey: "newKey")
+        )
         let categories = try await service.retrieveCategories().value
 
         XCTAssertTrue(categories.isEmpty)
@@ -158,7 +343,9 @@ class LANraragiServiceTest: LANreaderTestCase {
         }
 
         do {
-            _ = try await service.verifyClient(url: "https://other.example", apiKey: "wrongKey")
+            _ = try await service.verifyClient(
+                connection: ServerConnection(url: "https://other.example", apiKey: "wrongKey")
+            )
             XCTFail("Expected an unauthorized server to fail verification")
         } catch {
             XCTAssertEqual((error as? AFError)?.responseCode, 401)
@@ -176,21 +363,21 @@ class LANraragiServiceTest: LANreaderTestCase {
     }
 
     func testStampSupportStartsWithServerVersionZeroNineEighty() async {
-        await service.updateServerCapabilities(serverVersion: "0.9.79")
+        await service.updateServerCapabilities(ServerCapabilities(serverVersion: "0.9.79"))
         let unsupported = await service.supportsStamps
         XCTAssertEqual(unsupported, false)
 
-        await service.updateServerCapabilities(serverVersion: "0.9.80")
+        await service.updateServerCapabilities(ServerCapabilities(serverVersion: "0.9.80"))
         let supported = await service.supportsStamps
         XCTAssertEqual(supported, true)
     }
 
     func testChapterMutationSupportStartsWithServerVersionZeroNineSeventy() async {
-        await service.updateServerCapabilities(serverVersion: "0.9.69")
+        await service.updateServerCapabilities(ServerCapabilities(serverVersion: "0.9.69"))
         let unsupported = await service.supportsChapterMutations
         XCTAssertEqual(unsupported, false)
 
-        await service.updateServerCapabilities(serverVersion: "0.9.70")
+        await service.updateServerCapabilities(ServerCapabilities(serverVersion: "0.9.70"))
         let supported = await service.supportsChapterMutations
         XCTAssertEqual(supported, true)
     }
@@ -1216,7 +1403,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                     statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        _ = try await service.verifyClient(url: url, apiKey: apiKey)
+        _ = try await service.verifyClient(connection: ServerConnection(url: url, apiKey: apiKey))
     }
 
 }

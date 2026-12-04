@@ -119,8 +119,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     @MainActor
     func testOpeningReaderWithUnknownCapabilitiesDoesNotCheckServerVersion() async throws {
         configureReaderDefaults()
-        UserDefaults.standard.set("https://localhost", forKey: SettingsKey.lanraragiUrl)
-        UserDefaults.standard.set("apiKey", forKey: SettingsKey.lanraragiApiKey)
         let infoRequests = OSAllocatedUnfairLock(initialState: 0)
         stub(condition: isHost("localhost")) { @Sendable _ in
             HTTPStubsResponse(data: Data(), statusCode: 404, headers: nil)
@@ -136,7 +134,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
                 headers: ["Content-Type": "application/json"]
             )
         }
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let service = LANraragiService(
+            connection: ServerConnection(url: "https://localhost", apiKey: "apiKey"),
+            backgroundSessionConfiguration: .ephemeral
+        )
         let database = try makeInMemoryDatabase()
         let store = makeTestStore(initialState: makeState()) {
             $0.lanraragiService = service
@@ -1570,7 +1571,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testLoadCachedRestoresPersistedProgress() async throws {
         configureReaderDefaults()
         let id = "cachedRestoreArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -1645,7 +1646,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testPullingToThePreviousCachedArchiveOpensItOffline() async throws {
         configureReaderDefaults()
         let previousId = "cachedPreviousArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(previousId, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(previousId, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -1679,7 +1680,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testLoadCachedFromStartIgnoresPersistedProgress() async throws {
         configureReaderDefaults()
         let id = "cachedFromStartArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -1723,7 +1724,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testLoadCachedRestartsFinishedArchiveWhenSettingEnabled() async throws {
         configureReaderDefaults(restartFinished: true)
         let id = "cachedRestartFinishedArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -1773,7 +1774,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testCachedReadUpdatesCacheGridProgress() async throws {
         configureReaderDefaults()
         let id = "cachedGridProgressArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -1905,7 +1906,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     @MainActor
     func testCacheFeatureLoadCountsValidPagesAndStopsWhenDownloadsHaveEnded() async throws {
         let id = "cacheProgressPolling"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         for filename in ["0.jpg", "1.jpg", "1.png", "4.jpg", "notes.txt"] {
@@ -1960,7 +1961,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     @MainActor
     func testCacheFeatureLoadMarksCompleteDownloadWithoutAnotherPollingDelay() async throws {
         let id = "cacheProgressComplete"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         for page in 1...2 {
@@ -2109,7 +2110,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         try await configureTestServer()
         configureReaderDefaults(splitWideImage: true)
         let archiveId = "reload-split-narrow"
-        let folder = try XCTUnwrap(LANraragiService.downloadPath)
+        let folder = try XCTUnwrap(PageStorage.downloadPath)
             .appendingPathComponent(archiveId, conformingTo: .folder)
         defer { try? FileManager.default.removeItem(at: folder) }
         stubReaderPage(path: "/1", data: makeReaderPageData(size: CGSize(width: 100, height: 200)))
@@ -2135,7 +2136,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         try await configureTestServer()
         configureReaderDefaults(splitWideImage: true, splitPiorityLeft: priorityLeft)
         let archiveId = "reload-split-\(priorityLeft ? "left" : "right")"
-        let folder = try XCTUnwrap(LANraragiService.downloadPath)
+        let folder = try XCTUnwrap(PageStorage.downloadPath)
             .appendingPathComponent(archiveId, conformingTo: .folder)
         defer { try? FileManager.default.removeItem(at: folder) }
         stubReaderPage(path: "/1", data: makeReaderPageData())
@@ -2949,7 +2950,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     func testCachedArchiveMakesSliderPreviewsFromItsPages() async throws {
         configureReaderDefaults()
         let id = "cachedPreviewArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {
@@ -3490,7 +3491,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         XCTAssertEqual(splitState.pages.count, 2)
         XCTAssertTrue(splitState.pages.allSatisfy { $0.stamps == [stamp] })
 
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent("cached-stamp-id")
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent("cached-stamp-id")
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: cacheFolder) }
         FileManager.default.createFile(atPath: cacheFolder.appendingPathComponent("1.jpg").path, contents: Data())

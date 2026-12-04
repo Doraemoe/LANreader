@@ -1,6 +1,10 @@
 //  Created 22/8/20.
 
 import XCTest
+import ComposableArchitecture
+import OHHTTPStubs
+import OHHTTPStubsSwift
+import os
 import UIKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -84,14 +88,175 @@ class LANreaderTests: LANreaderTestCase {
         XCTAssertEqual(ImageService.shared.storedPageNumbers(folderUrl: tempDirectory, totalPages: 3), [1, 2])
     }
 
+    func testTranslationSettingsLoadDefaultsMatchConfigViewState() {
+        let suite = "TranslationDefaults-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let configState = withDependencies {
+            $0.defaultAppStorage = defaults
+        } operation: {
+            TranslationConfigFeature.State()
+        }
+        let loaded = TranslationSettings.load(from: defaults)
+
+        XCTAssertEqual(loaded.url, configState.translationUrl)
+        XCTAssertEqual(loaded.service, configState.translationService)
+        XCTAssertEqual(loaded.targetLang, configState.translationLanguage)
+        XCTAssertEqual(loaded.unclipRatio, configState.unclipRatio)
+        XCTAssertEqual(loaded.unclipRatio, 2.3)
+        XCTAssertEqual(loaded.boxThreshold, configState.boxThreshold)
+        XCTAssertEqual(loaded.maskDilationOffset, configState.maskDilationOffset)
+        XCTAssertEqual(loaded.detectionResolution, configState.detectionResolution)
+        XCTAssertEqual(loaded.textDetector, configState.textDetector)
+        XCTAssertEqual(loaded.renderTextDirection, configState.renderTextDirection)
+        XCTAssertEqual(loaded.inpaintingSize, configState.inpaintingSize)
+        XCTAssertEqual(loaded.inpainter, configState.inpainter)
+    }
+
+    @MainActor
+    func testTranslationSettingsRoundTripsConfigViewStateAndEncodesConfig() throws {
+        let suite = "TranslationRoundTrip-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let configState = withDependencies {
+            $0.defaultAppStorage = defaults
+        } operation: {
+            TranslationConfigFeature.State()
+        }
+        configState.$translationUrl.withLock { $0 = "https://translate.example" }
+        configState.$translationService.withLock { $0 = .chatgpt }
+        configState.$translationLanguage.withLock { $0 = .ENG }
+        configState.$unclipRatio.withLock { $0 = 1.8 }
+        configState.$boxThreshold.withLock { $0 = 0.55 }
+        configState.$maskDilationOffset.withLock { $0 = 42 }
+        configState.$detectionResolution.withLock { $0 = .res2048 }
+        configState.$textDetector.withLock { $0 = .ctd }
+        configState.$renderTextDirection.withLock { $0 = .vertical }
+        configState.$inpaintingSize.withLock { $0 = .size1024 }
+        configState.$inpainter.withLock { $0 = .lama_mpe }
+
+        let loaded = TranslationSettings.load(from: defaults)
+        XCTAssertEqual(loaded.url, "https://translate.example")
+        XCTAssertEqual(loaded.service, .chatgpt)
+        XCTAssertEqual(loaded.targetLang, .ENG)
+        XCTAssertEqual(loaded.unclipRatio, 1.8)
+        XCTAssertEqual(loaded.boxThreshold, 0.55)
+        XCTAssertEqual(loaded.maskDilationOffset, 42)
+        XCTAssertEqual(loaded.detectionResolution, .res2048)
+        XCTAssertEqual(loaded.textDetector, .ctd)
+        XCTAssertEqual(loaded.renderTextDirection, .vertical)
+        XCTAssertEqual(loaded.inpaintingSize, .size1024)
+        XCTAssertEqual(loaded.inpainter, .lama_mpe)
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let json = try JSONSerialization.jsonObject(
+            with: encoder.encode(loaded.toTranslatorConfig())
+        ) as? [String: Any]
+        let detector = json?["detector"] as? [String: Any]
+        let translator = json?["translator"] as? [String: Any]
+        XCTAssertEqual(detector?["unclip_ratio"] as? Double, 1.8)
+        XCTAssertEqual(translator?["target_lang"] as? String, "ENG")
+    }
+
+    func testTranslatorServiceUsesPassedSettingsAndIgnoresGlobalDefaults() async throws {
+        UserDefaults.standard.set("https://global.invalid", forKey: SettingsKey.translationUrl)
+        UserDefaults.standard.set(0.0, forKey: SettingsKey.translationUnclipRatio)
+
+        let imageFile = tempDirectory.appendingPathComponent("source.jpg")
+        try makeJPEGData(color: .blue).write(to: imageFile)
+
+        let service = TranslatorService()
+        let emptyUrlRequest = await service.translatePage(
+            original: imageFile,
+            settings: TranslationSettings(url: "   ")
+        )
+        XCTAssertNil(emptyUrlRequest)
+
+        let request = await service.translatePage(
+            original: imageFile,
+            settings: TranslationSettings(url: "https://passed.example", targetLang: .ENG)
+        )
+        let urlRequest = try XCTUnwrap(request?.convertible.asURLRequest())
+        XCTAssertEqual(urlRequest.url?.absoluteString, "https://passed.example/translate/with-form/image/stream")
+
+        let configJSON = try XCTUnwrap(extractTranslationConfigJSON(from: urlRequest.httpBody))
+        let detector = configJSON["detector"] as? [String: Any]
+        let translator = configJSON["translator"] as? [String: Any]
+        XCTAssertEqual(detector?["unclip_ratio"] as? Double, 2.3)
+        XCTAssertEqual(translator?["target_lang"] as? String, "ENG")
+    }
+
+    @MainActor
+    func testPageFeatureTranslationUsesUnifiedSettingsFromAppStorage() async throws {
+        let suite = "PageFeatureTranslation-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: SettingsKey.translationEnabled)
+        defaults.set("https://translator.localhost", forKey: SettingsKey.translationUrl)
+
+        let originalData = makeJPEGData(color: .blue)
+        let translatedData = makeJPEGData(color: .green)
+        let capturedConfigData = OSAllocatedUnfairLock<Data?>(initialState: nil)
+
+        stub(condition: isHost("localhost") && isPath("/translate-page/1")) { @Sendable _ in
+            HTTPStubsResponse(data: originalData, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+        }
+        let payload = makeTranslationCompletedFrame(data: translatedData)
+        stub(
+            condition: isHost("translator.localhost") && isPath("/translate/with-form/image/stream")
+        ) { @Sendable req in
+            capturedConfigData.withLock { $0 = extractTranslationConfigData(from: req.ohhttpStubs_httpBody) }
+            return HTTPStubsResponse(
+                data: payload,
+                statusCode: 200,
+                headers: ["Content-Type": "application/octet-stream"]
+            )
+        }
+
+        let archiveId = "page-translation-\(UUID().uuidString)"
+        let state = withDependencies {
+            $0.defaultAppStorage = defaults
+        } operation: {
+            PageFeature.State(archiveId: archiveId, pageId: "/translate-page/1", pageNumber: 1)
+        }
+        if let folder = state.folder {
+            addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        }
+
+        let store = withDependencies {
+            $0.defaultAppStorage = defaults
+            $0.lanraragiService = LANraragiService(
+                connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey),
+                backgroundSessionConfiguration: .ephemeral
+            )
+            $0.translatorService = TranslatorService()
+        } operation: { TestStore(initialState: state) { PageFeature() } }
+        store.timeout = .seconds(5)
+        store.exhaustivity = .off
+
+        await store.send(.load(true))
+        await store.receive(\.storedImageResolved)
+        await store.finish()
+
+        let configData = try XCTUnwrap(capturedConfigData.withLock { $0 })
+        let configJSON = try JSONSerialization.jsonObject(with: configData) as? [String: Any]
+        XCTAssertEqual((configJSON?["detector"] as? [String: Any])?["unclip_ratio"] as? Double, 2.3)
+        let storedURL = try XCTUnwrap(store.state.storedImageURL)
+        XCTAssertEqual(try Data(contentsOf: storedURL), translatedData)
+    }
+
     func testReadingSessionPagesLiveInCachesAndOfflineCachesAreExcludedFromBackup() throws {
-        let sessionFolder = try XCTUnwrap(LANraragiService.downloadPath)
+        let sessionFolder = try XCTUnwrap(PageStorage.downloadPath)
         let cachesFolder = try FileManager.default.url(
             for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false
         )
         XCTAssertEqual(sessionFolder.deletingLastPathComponent().standardizedFileURL, cachesFolder.standardizedFileURL)
 
-        let cacheFolder = try XCTUnwrap(LANraragiService.cachePath)
+        let cacheFolder = try XCTUnwrap(PageStorage.cachePath)
         let values = try cacheFolder.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)
     }
@@ -606,4 +771,29 @@ private func imageHasAlpha(at url: URL) -> Bool {
     @unknown default:
         return true
     }
+}
+
+private func extractTranslationConfigData(from body: Data?) -> Data? {
+    guard let body,
+          let nameRange = body.range(of: Data("name=\"config\"".utf8)),
+          let headerEndRange = body.range(of: Data("\r\n\r\n".utf8), in: nameRange.upperBound..<body.endIndex),
+          let partEndRange = body.range(of: Data("\r\n--".utf8), in: headerEndRange.upperBound..<body.endIndex) else {
+        return nil
+    }
+    return body.subdata(in: headerEndRange.upperBound..<partEndRange.lowerBound)
+}
+
+private func extractTranslationConfigJSON(from body: Data?) -> [String: Any]? {
+    guard let jsonData = extractTranslationConfigData(from: body) else {
+        return nil
+    }
+    return try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
+}
+
+private func makeTranslationCompletedFrame(data: Data) -> Data {
+    var length = UInt32(data.count).bigEndian
+    var payload = Data([0])
+    payload.append(Data(bytes: &length, count: MemoryLayout<UInt32>.size))
+    payload.append(data)
+    return payload
 }

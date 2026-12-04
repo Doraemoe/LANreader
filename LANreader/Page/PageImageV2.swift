@@ -61,9 +61,9 @@ import Logging
             self.suffix = pageMode.identitySuffix
             self.cached = cached
             let imagePath = if cached {
-                LANraragiService.cachePath
+                PageStorage.cachePath
             } else {
-                LANraragiService.downloadPath
+                PageStorage.downloadPath
             }
             self.folder = imagePath?.appendingPathComponent(archiveId, conformingTo: .folder)
         }
@@ -83,6 +83,7 @@ import Logging
     @Dependency(\.lanraragiService) var service
     @Dependency(\.imageService) var imageService
     @Dependency(\.translatorService) var translatorService
+    @Dependency(\.defaultAppStorage) var appStorage
 
     public enum CancelId: Sendable {
         case imageLoad
@@ -144,6 +145,9 @@ import Logging
                 if state.cached {
                     return .send(.setError(String(localized: "archive.cache.page.load.failed")))
                 }
+                let translationSettings = state.translationEnabled
+                    ? TranslationSettings.load(from: appStorage)
+                    : nil
                 return .run { [state] send in
                     await send(.cancelSubscribeImageProgress)
 
@@ -157,10 +161,13 @@ import Logging
 
                         let animated = imageService.isAnimatedImage(imageUrl: imageUrl)
                         var translated: Data?
-                        if state.translationEnabled && !animated {
+                        if let translationSettings, !animated {
                             await send(.setProgress(2.0))
 
-                            guard let request = await translatorService.translatePage(original: imageUrl) else {
+                            guard let request = await translatorService.translatePage(
+                                original: imageUrl,
+                                settings: translationSettings
+                            ) else {
                                 await send(
                                     .setError(
                                         String(localized: "archive.page.translate.request.failed")

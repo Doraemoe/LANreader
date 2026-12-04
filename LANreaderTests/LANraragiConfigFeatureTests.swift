@@ -40,8 +40,7 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
         allowRequestsWithoutStubs()
         do {
             _ = try await LANraragiService.shared.verifyClient(
-                url: "http://100.64.0.1:3000",
-                apiKey: "apiKey"
+                connection: ServerConnection(url: "http://100.64.0.1:3000", apiKey: "apiKey")
             )
             XCTFail("expected App Transport Security to reject a plain HTTP Tailscale address")
         } catch {

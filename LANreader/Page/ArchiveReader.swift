@@ -415,7 +415,7 @@ private extension ArchiveReaderFeature {
         state.extracting = true
 
         let id = state.currentArchiveId
-        let cacheFolder = LANraragiService.cachePath!
+        let cacheFolder = PageStorage.cachePath!
             .appendingPathComponent(id, conformingTo: .folder)
         guard let content = try? FileManager.default.contentsOfDirectory(
             at: cacheFolder, includingPropertiesForKeys: []

@@ -574,7 +574,7 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
     @MainActor
     func testCachedStartPrefetchGeneratesPreviewsFromCachedPagesOffline() async throws {
         let id = "cachedChildPreviewArchive"
-        let cacheFolder = LANraragiService.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
         try? FileManager.default.removeItem(at: cacheFolder)
         try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
         addTeardownBlock {

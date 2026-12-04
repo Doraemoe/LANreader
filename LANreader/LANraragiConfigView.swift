@@ -60,12 +60,11 @@ import Logging
             case .verifyServer:
                 state.isVerifying = true
                 return .run { [state] send in
-                    let serverInfo = try await lanraragiService.verifyClient(
-                        url: state.formUrl, apiKey: state.formKey
-                    )
-                    await send(.setServerProgress(serverInfo.supportsServerProgress(apiKey: state.formKey)))
-                    await send(.setLanraragiApiKey(state.formKey))
-                    await send(.setLanraragiUrl(state.formUrl))
+                    let connection = ServerConnection(url: state.formUrl, apiKey: state.formKey)
+                    let serverInfo = try await lanraragiService.verifyClient(connection: connection)
+                    await send(.setServerProgress(serverInfo.supportsServerProgress(apiKey: connection.apiKey)))
+                    await send(.setLanraragiApiKey(connection.apiKey))
+                    await send(.setLanraragiUrl(connection.url))
                     await send(.saveComplate)
                 } catch: { error, send in
                     logger.error("failed to verify lanraragi server. \(error)")

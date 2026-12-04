@@ -376,7 +376,9 @@ final class FeedbackServiceTests: LANreaderTestCase {
             )
         }
 
-        let info = try await LANraragiService.shared.verifyClient(url: "https://localhost", apiKey: "apiKey")
+        let info = try await LANraragiService.shared.verifyClient(
+            connection: ServerConnection(url: "https://localhost", apiKey: "apiKey")
+        )
         let storedVersion = await LANraragiService.shared.serverVersion
         XCTAssertEqual(storedVersion, info.version)
     }
