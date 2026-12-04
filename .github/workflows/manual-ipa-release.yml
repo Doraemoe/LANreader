@@ -15,10 +15,11 @@ permissions:
 jobs:
   release:
     runs-on: xcode-27
+    timeout-minutes: 45
 
     steps:
       - name: Checkout release source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -184,7 +185,7 @@ jobs:
           echo "ipa_path=$ipa_path" >> "$GITHUB_OUTPUT"
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: LANreader-${{ steps.versions.outputs.tag }}
           path: ${{ steps.package.outputs.ipa_path }}
