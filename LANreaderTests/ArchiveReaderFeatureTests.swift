@@ -135,8 +135,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
             )
         }
         let service = LANraragiService(
-            connection: ServerConnection(url: "https://localhost", apiKey: "apiKey"),
-            backgroundSessionConfiguration: .ephemeral
+            connection: ServerConnection(url: "https://localhost", apiKey: "apiKey")
         )
         let database = try makeInMemoryDatabase()
         let store = makeTestStore(initialState: makeState()) {
@@ -1128,13 +1127,14 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let sourceArchives = makeTankSourceArchives(secondPageCount: 2)
         let chapterFixture = makeTankoubonChapterFixture(tankId: tankId)
         stubTankoubonReader(tankId: tankId, sourceArchives: sourceArchives, sourceTOCs: chapterFixture.sourceTOCs)
-        let service = try await makeStubbedPageDownloadService(
+        let services = try await makeStubbedPageDownloadService(
             for: self, archiveIds: [tankId] + sourceArchives.map(\.id)
         )
         let database = try makeInMemoryDatabase()
         let store = makeTestStore(initialState: makeState(archiveId: tankId, progress: 2)) {
             $0.appDatabase = database
-            $0.lanraragiService = service
+            $0.lanraragiService = services.api
+            $0.cacheDownloadService = services.cache
         }
         store.exhaustivity = .off(showSkippedAssertions: false)
 

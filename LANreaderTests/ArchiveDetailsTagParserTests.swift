@@ -185,6 +185,10 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
             ArchiveDetailsFeature()
         } withDependencies: {
             $0.appDatabase = database
+            $0.cacheDownloadService = CacheDownloadService(
+                connectionProvider: { ServerConnection() },
+                sessionConfiguration: .ephemeral
+            )
         }
 
         await store.send(.confirmDelete) {
@@ -340,6 +344,7 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             sendFlowActionWithoutAnimation(store, .archiveList(.openReader(archiveId: archive.id, fromStart: false)))
             await waitUntil { nav.viewControllers.count == 2 }
             let outerReaderID = try XCTUnwrap(store.path.ids.last)
+            await waitUntil { store.path[id: outerReaderID, case: \.reader]?.canOpenDetails == true }
 
             sendFlowActionWithoutAnimation(
                 store, .path(.element(id: outerReaderID, action: .reader(.openDetailsTapped)))
@@ -362,6 +367,7 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             )))
             await waitUntil { nav.viewControllers.count == 5 }
             let innerReaderID = try XCTUnwrap(store.path.ids.last)
+            await waitUntil { store.path[id: innerReaderID, case: \.reader]?.canOpenDetails == true }
 
             sendFlowActionWithoutAnimation(
                 store, .path(.element(id: innerReaderID, action: .reader(.openDetailsTapped)))
@@ -562,8 +568,13 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             let readerID = try XCTUnwrap(store.path.ids.last)
             await waitUntil { store.path[id: readerID, case: \.reader]?.canOpenDetails == true }
             sendFlowActionWithoutAnimation(store, .path(.element(id: readerID, action: .reader(.openDetailsTapped))))
-            await waitUntil { nav.viewControllers.count == 3 && nav.transitionCoordinator == nil }
+            await waitUntil {
+                nav.viewControllers.count == 3
+                    && nav.transitionCoordinator == nil
+                    && nav.topViewController?.viewIfLoaded?.window != nil
+            }
             await drainMainQueue()
+            try? await Task.sleep(for: .milliseconds(50))
 
             nav.popViewController(animated: false)
             await waitUntil { store.path.count == 1 }
@@ -573,8 +584,13 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
 
             await waitUntil { store.path[id: readerID, case: \.reader]?.canOpenDetails == true }
             sendFlowActionWithoutAnimation(store, .path(.element(id: readerID, action: .reader(.openDetailsTapped))))
-            await waitUntil { nav.viewControllers.count == 3 && nav.transitionCoordinator == nil }
+            await waitUntil {
+                nav.viewControllers.count == 3
+                    && nav.transitionCoordinator == nil
+                    && nav.topViewController?.viewIfLoaded?.window != nil
+            }
             await drainMainQueue()
+            try? await Task.sleep(for: .milliseconds(50))
             nav.popToRootViewController(animated: false)
             await waitUntil { store.path.isEmpty }
             XCTAssertEqual(nav.viewControllers.count, 1)

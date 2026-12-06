@@ -6,7 +6,6 @@ import Foundation
 import Alamofire
 import Logging
 import Dependencies
-import os
 
 actor LANraragiService {
     private static let logger = Logger(label: "LANraragiService")
@@ -16,18 +15,12 @@ actor LANraragiService {
     private var connection: ServerConnection
     private var connectionGeneration: UInt64 = 0
     private var url: String { connection.url }
-    private var authInterceptor: AuthInterceptor
     private var session: Session
     private let snakeCaseEncoder: JSONDecoder
-    private let imageService = ImageService.shared
-
-    private var urlSession: URLSession?
-    private var urlSessionDelegate: URLSessionDelegateHandler?
-    private let backgroundSessionConfiguration: URLSessionConfiguration?
-    private var queuingCacheIDs: Set<String> = []
 
     private(set) var capabilities: ServerCapabilities
 
+    var currentConnection: ServerConnection { connection }
     var useNewAPI: Bool { capabilities.useNewAPI }
     var supportsStamps: Bool? { capabilities.supportsStamps }
     var supportsChapterMutations: Bool? { capabilities.supportsChapterMutations }
@@ -35,42 +28,21 @@ actor LANraragiService {
 
     init(
         connection: ServerConnection = ServerConnection(),
-        capabilities: ServerCapabilities = .offlineDefault,
-        backgroundSessionConfiguration: URLSessionConfiguration? = nil
+        capabilities: ServerCapabilities = .offlineDefault
     ) {
         self.connection = connection
         self.capabilities = capabilities
-        let interceptor = AuthInterceptor(apiKey: connection.apiKey)
-        self.authInterceptor = interceptor
-        self.backgroundSessionConfiguration = backgroundSessionConfiguration
-        self.session = Session(interceptor: interceptor)
+        self.session = Session(interceptor: AuthInterceptor(apiKey: connection.apiKey))
         self.snakeCaseEncoder = JSONDecoder()
         self.snakeCaseEncoder.keyDecodingStrategy = .convertFromSnakeCase
     }
 
-    private func getURLSession() -> URLSession {
-        if let urlSession = urlSession {
-            return urlSession
-        }
-        let config = backgroundSessionConfiguration
-            ?? URLSessionConfiguration.background(withIdentifier: "com.jif.LANreader.download")
-        config.isDiscretionary = false
-        config.httpMaximumConnectionsPerHost = 5
-        let delegate = URLSessionDelegateHandler(imageService: imageService)
-        self.urlSessionDelegate = delegate
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        self.urlSession = session
-        return session
-    }
-
-    private func makeSession(apiKey: String) -> (AuthInterceptor, Session) {
-        let interceptor = AuthInterceptor(apiKey: apiKey)
-        let session = Session(interceptor: interceptor)
-        return (interceptor, session)
+    private func makeSession(apiKey: String) -> Session {
+        Session(interceptor: AuthInterceptor(apiKey: apiKey))
     }
 
     private func fetchServerInfo(connection: ServerConnection) async throws -> VerificationResult {
-        let (interceptor, session) = makeSession(apiKey: connection.apiKey)
+        let session = makeSession(apiKey: connection.apiKey)
         let cacher = ResponseCacher(behavior: .doNotCache)
         let task = session.request("\(connection.url)/api/info")
             .cacheResponse(using: cacher)
@@ -78,7 +50,7 @@ actor LANraragiService {
             .serializingDecodable(ServerInfo.self, decoder: self.snakeCaseEncoder)
         let serverInfo = try await perform(task)
 
-        return VerificationResult(interceptor: interceptor, session: session, serverInfo: serverInfo)
+        return VerificationResult(session: session, serverInfo: serverInfo)
     }
 
     func verifyClient(connection: ServerConnection) async throws -> ServerInfo {
@@ -86,7 +58,6 @@ actor LANraragiService {
 
         self.connectionGeneration &+= 1
         self.connection = connection
-        self.authInterceptor = result.interceptor
         self.session = result.session
         updateServerCapabilities(ServerCapabilities(serverInfo: result.serverInfo, apiKey: connection.apiKey))
         return result.serverInfo
@@ -428,13 +399,8 @@ actor LANraragiService {
         try await decodable(session.request("\(url)/api/stamps/\(id)", method: .delete))
     }
 
-    private func resolveArchivePageURL(page: String) -> URL {
-        let baseURL = getDomainURL(from: self.url)
-        return URL(string: page, relativeTo: baseURL)!.absoluteURL
-    }
-
     func fetchArchivePage(page: String) -> AsyncThrowingStream<PageDownloadEvent, Error> {
-        let request = URLRequest(url: resolveArchivePageURL(page: page))
+        let request = URLRequest(url: connection.resolvePageURL(page))
         let downloadRequest = session.download(request).validate()
         return Self.makeDownloadStream(downloadRequest)
     }
@@ -488,19 +454,6 @@ actor LANraragiService {
             parameters: parameters,
             encoding: URLEncoding.queryString
         ))
-    }
-
-    private func getDomainURL(from urlString: String) -> URL? {
-        guard let url = URL(string: urlString) else { return nil }
-
-        // Get components: scheme, host, port
-        guard let scheme = url.scheme, let host = url.host else { return nil }
-
-        // Reconstruct just domain part with optional port
-        let portPart = url.port != nil ? ":\(url.port!)" : ""
-        let domainString = "\(scheme)://\(host)\(portPart)"
-
-        return URL(string: domainString)
     }
 }
 
@@ -582,149 +535,22 @@ extension LANraragiService {
     func retrieveStampedPages(id: String) async throws -> ArchiveStampedPagesResponse {
         try await decodable(session.request("\(url)/api/archives/\(id)/stamps", method: .get))
     }
-
-    func backgroupFetchArchivePage(page: String, archiveId: String, pageNumber: Int) {
-        var request = URLRequest(url: resolveArchivePageURL(page: page))
-        request.setValue("Bearer \(authInterceptor.encodedApiKey())", forHTTPHeaderField: "Authorization")
-        request.setValue(archiveId, forHTTPHeaderField: "X-Archive-Id")
-        request.setValue("\(pageNumber)", forHTTPHeaderField: "X-Page-Number")
-        let task = getURLSession().downloadTask(with: request)
-        urlSessionDelegate?.track(task)
-        task.resume()
-    }
-
-    func activeCacheDownloadIDs() async -> Set<String> {
-        let tasks = await getURLSession().allTasks
-        let restoredIDs = tasks.compactMap { task in
-            task.state == .completed ? nil : task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id")
-        }
-        return queuingCacheIDs.union(urlSessionDelegate?.activeArchiveIDs() ?? []).union(restoredIDs)
-    }
-
-    func cachePages(archiveId: String, pages: [ReaderExtractedPage]) async throws {
-        guard queuingCacheIDs.insert(archiveId).inserted else { return }
-        defer { queuingCacheIDs.remove(archiveId) }
-        let tasks = await getURLSession().allTasks
-        try Task.checkCancellation()
-        guard queuingCacheIDs.contains(archiveId) else { return }
-        urlSessionDelegate?.resumeDownloads(archiveId: archiveId)
-        let activePages = Set(tasks.compactMap { task -> Int? in
-            guard task.state != .completed,
-                  task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id") == archiveId else { return nil }
-            return task.originalRequest?.value(forHTTPHeaderField: "X-Page-Number").flatMap(Int.init)
-        }).union(urlSessionDelegate?.activePageNumbers(archiveId: archiveId) ?? [])
-        let folder = PageStorage.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder)
-        let storedPages = imageService.validStoredPageNumbers(folderUrl: folder, totalPages: pages.count)
-        // shortcut: Retry assumes unchanged source page order; add a mapping if mutable books need support.
-        for (index, page) in pages.enumerated() where !storedPages.contains(index + 1)
-            && !activePages.contains(index + 1) {
-            try Task.checkCancellation()
-            backgroupFetchArchivePage(page: page.path, archiveId: archiveId, pageNumber: index + 1)
-        }
-    }
-
-    func removeCachedPages(archiveId: String) async {
-        queuingCacheIDs.remove(archiveId)
-        let session = getURLSession()
-        urlSessionDelegate?.discardDownloads(archiveId: archiveId)
-        for task in await session.allTasks
-        where task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id") == archiveId {
-            task.cancel()
-        }
-        if let folder = PageStorage.cachePath?.appendingPathComponent(archiveId, conformingTo: .folder) {
-            try? FileManager.default.removeItem(at: folder)
-        }
-    }
-
 }
 
 final class AuthInterceptor: RequestInterceptor, Sendable {
 
-    private let apiKey: String
+    private let encodedApiKey: String
 
     init(apiKey: String) {
-        self.apiKey = apiKey
+        self.encodedApiKey = Data(apiKey.utf8).base64EncodedString()
     }
 
     func adapt(_ urlRequest: URLRequest,
                for session: Session,
                completion: @escaping (Result<URLRequest, Error>) -> Void) {
         var modifiedURLRequest = urlRequest
-        modifiedURLRequest.headers.add(.authorization(bearerToken: apiKey.data(using: .utf8)!.base64EncodedString()))
+        modifiedURLRequest.headers.add(.authorization(bearerToken: encodedApiKey))
         completion(.success(modifiedURLRequest))
-    }
-
-    func encodedApiKey() -> String {
-        apiKey.data(using: .utf8)!.base64EncodedString()
-    }
-}
-
-// Separate class to handle URLSession delegate callbacks since actors can't conform to @objc protocols
-final class URLSessionDelegateHandler: NSObject, URLSessionDelegate, URLSessionDownloadDelegate, Sendable {
-    private let imageService: ImageService
-    private let activeRequests = OSAllocatedUnfairLock(initialState: [Int: URLRequest]())
-    private let discardedArchiveIDs = OSAllocatedUnfairLock(initialState: Set<String>())
-    private let logger = Logger(label: "CacheDownload")
-
-    init(imageService: ImageService) {
-        self.imageService = imageService
-    }
-
-    func track(_ task: URLSessionTask) {
-        guard let request = task.originalRequest else { return }
-        activeRequests.withLock { $0[task.taskIdentifier] = request }
-    }
-
-    func activeArchiveIDs() -> Set<String> {
-        activeRequests.withLock { requests in
-            Set(requests.values.compactMap { $0.value(forHTTPHeaderField: "X-Archive-Id") })
-        }
-    }
-
-    func activePageNumbers(archiveId: String) -> Set<Int> {
-        activeRequests.withLock { requests in
-            Set(requests.values.compactMap { request in
-                guard request.value(forHTTPHeaderField: "X-Archive-Id") == archiveId else { return nil }
-                return request.value(forHTTPHeaderField: "X-Page-Number").flatMap(Int.init)
-            })
-        }
-    }
-
-    func discardDownloads(archiveId: String) {
-        discardedArchiveIDs.withLock { _ = $0.insert(archiveId) }
-    }
-
-    func resumeDownloads(archiveId: String) {
-        discardedArchiveIDs.withLock { _ = $0.remove(archiveId) }
-    }
-
-    func urlSession(_: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        activeRequests.withLock { _ = $0.removeValue(forKey: task.taskIdentifier) }
-        if let error {
-            logger.error("Cache download failed: \(error.localizedDescription)")
-        }
-    }
-
-    func urlSession(_: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        track(task)
-        guard let response = task.response as? HTTPURLResponse, response.statusCode == 200 else {
-            logger.error("Cache download returned an unsuccessful response")
-            return
-        }
-        if let archiveId = task.originalRequest?.value(forHTTPHeaderField: "X-Archive-Id"),
-           let pageNumber = task.originalRequest?.value(forHTTPHeaderField: "X-Page-Number"),
-           !discardedArchiveIDs.withLock({ $0.contains(archiveId) }),
-           let cachePath = PageStorage.cachePath {
-            let folder = cachePath.appendingPathComponent(archiveId, conformingTo: .folder)
-            let stored = imageService.storePageImage(
-                imageUrl: location,
-                destinationUrl: folder,
-                pageNumber: pageNumber
-            )
-            if stored == nil {
-                logger.error("Cache page was invalid or could not be saved. archive=\(archiveId) page=\(pageNumber)")
-            }
-        }
     }
 }
 
@@ -741,7 +567,6 @@ extension DependencyValues {
 }
 
 private struct VerificationResult {
-    let interceptor: AuthInterceptor
     let session: Session
     let serverInfo: ServerInfo
 }

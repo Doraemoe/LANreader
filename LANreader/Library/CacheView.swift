@@ -38,6 +38,7 @@ import ComposableArchitecture
     @Dependency(\.appDatabase) var database
     @Dependency(\.continuousClock) var clock
     @Dependency(\.lanraragiService) var service
+    @Dependency(\.cacheDownloadService) var cacheDownloadService
     @Dependency(\.imageService) var imageService
 
     public var body: some ReducerOf<Self> {
@@ -101,12 +102,12 @@ import ComposableArchitecture
                 state.failedDownloads.remove(id)
                 state.retryingDownloads.insert(id)
                 return .run { send in
-                    let extraction = try await service.extractArchiveForReading(id: id)
+                    let extraction = try await ArchiveExtraction.extractForReading(id: id, using: service)
                     guard !extraction.pages.isEmpty else {
                         await send(.retryCacheFailed(id, String(localized: "error.page.empty")))
                         return
                     }
-                    try await service.cachePages(archiveId: id, pages: extraction.pages)
+                    try await cacheDownloadService.cachePages(archiveId: id, pages: extraction.pages)
                     await send(.retryCacheFinished(id))
                 } catch: { error, send in
                     await send(.retryCacheFailed(id, error.localizedDescription))
@@ -136,7 +137,7 @@ import ComposableArchitecture
                 state.retryingDownloads.remove(id)
                 return .merge(
                     .cancel(id: CancelID.retry(id)),
-                    .run { _ in await service.removeCachedPages(archiveId: id) },
+                    .run { _ in await cacheDownloadService.removeCachedPages(archiveId: id) },
                     progressPollingEffect(state.downloading.filter {
                         !state.failedDownloads.contains($0.key) && !state.retryingDownloads.contains($0.key)
                     })
@@ -160,7 +161,7 @@ import ComposableArchitecture
         return .run { send in
             var inProgress = downloading
             while !inProgress.isEmpty {
-                let activeIDs = await service.activeCacheDownloadIDs()
+                let activeIDs = await cacheDownloadService.activeCacheDownloadIDs()
                 for (id, progress) in inProgress {
                     let cacheFolder = PageStorage.cachePath!
                         .appendingPathComponent(id, conformingTo: .folder)

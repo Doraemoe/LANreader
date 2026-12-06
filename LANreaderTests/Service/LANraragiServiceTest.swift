@@ -111,7 +111,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let localService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let localService = LANraragiService()
         let withKey = await localService.checkServerVersion(
             connection: ServerConnection(url: url, apiKey: apiKey)
         )
@@ -132,7 +132,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let localService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let localService = LANraragiService()
 
         let unconfiguredStore = makeAppFeatureStartupStore(defaults: defaults, service: localService)
         await unconfiguredStore.send(.checkServerVersionAtStartup)
@@ -210,10 +210,7 @@ class LANraragiServiceTest: LANreaderTestCase {
     func testStaleStartupCheckDoesNotOverwriteVerifiedServerConnectionOrCapabilities() async throws {
         let oldConnection = ServerConnection(url: "https://old.example", apiKey: "oldKey")
         let newConnection = ServerConnection(url: "https://new.example", apiKey: "newKey")
-        let localService = LANraragiService(
-            connection: oldConnection,
-            backgroundSessionConfiguration: .ephemeral
-        )
+        let localService = LANraragiService(connection: oldConnection)
 
         let started = DispatchSemaphore(value: 0)
         stubServerInfo(
@@ -259,7 +256,7 @@ class LANraragiServiceTest: LANreaderTestCase {
 
         let store = makeAppFeatureStartupStore(
             defaults: defaults,
-            service: LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            service: LANraragiService()
         )
         let oldConnection = ServerConnection(url: "https://old.example", apiKey: "oldKey")
         let staleCapabilities = ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: true)
@@ -1342,6 +1339,56 @@ class LANraragiServiceTest: LANreaderTestCase {
         let actual = try await service.databaseStats()
         XCTAssertEqual(actual.count, 1)
         XCTAssertEqual(actual[0].namespace, "source")
+    }
+
+    func testArchiveExtractionExpandsTankoubonAndOffsetsChapters() async throws {
+        let tankJson = """
+        {
+          "result": {
+            "id": "TANK_1",
+            "name": "Omnibus",
+            "tags": "artist:test",
+            "archives": ["A1", "A2"],
+            "full_data": [
+              {
+                "arcid": "A1", "extension": "zip", "isnew": false, "tags": "page:one",
+                "title": "Part 1", "pagecount": 2, "progress": 0,
+                "toc": [{"name": "Intro", "page": 1}, {"name": "Invalid", "page": 99}]
+              },
+              {
+                "arcid": "A2", "extension": "cbz", "isnew": false, "tags": "page:two",
+                "title": "Part 2", "pagecount": 2, "progress": 0,
+                "toc": [{"name": "Middle", "page": 2}]
+              }
+            ]
+          },
+          "total": 2,
+          "filtered": 2
+        }
+        """
+        let tankoubon = try JSONDecoder().decode(TankoubonFullResponse.self, from: Data(tankJson.utf8))
+        let extraction = try await ArchiveExtraction.extractForReading(
+            id: "TANK_1",
+            extractArchive: { id in
+                ArchiveExtractResponse(
+                    pages: ["./api/archives/\(id)/page?path=1.jpg", "./api/archives/\(id)/page?path=2.jpg"]
+                )
+            },
+            retrieveFullTankoubon: { _ in tankoubon }
+        )
+
+        XCTAssertEqual(extraction.pages, [
+            ReaderExtractedPage(archiveId: "A1", path: "./api/archives/A1/page?path=1.jpg", archivePageNumber: 1),
+            ReaderExtractedPage(archiveId: "A1", path: "./api/archives/A1/page?path=2.jpg", archivePageNumber: 2),
+            ReaderExtractedPage(archiveId: "A2", path: "./api/archives/A2/page?path=1.jpg", archivePageNumber: 1),
+            ReaderExtractedPage(archiveId: "A2", path: "./api/archives/A2/page?path=2.jpg", archivePageNumber: 2)
+        ])
+        XCTAssertEqual(extraction.tankoubonDetails?.toc, [
+            ArchiveChapter(name: "Intro", page: 1),
+            ArchiveChapter(name: "Part 2", page: 3),
+            ArchiveChapter(name: "Middle", page: 4)
+        ])
+        XCTAssertEqual(extraction.tankoubonDetails?.automaticChapterPages, [3])
     }
 
     func testCheckJobStatusAllowsStringId() async throws {

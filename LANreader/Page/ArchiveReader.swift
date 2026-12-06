@@ -119,6 +119,7 @@ import Logging
     }
 
     @Dependency(\.lanraragiService) var service
+    @Dependency(\.cacheDownloadService) var cacheDownloadService
     @Dependency(\.appDatabase) var database
     @Dependency(\.imageService) var imageService
     @Dependency(\.continuousClock) var clock
@@ -459,7 +460,7 @@ private extension ArchiveReaderFeature {
         return .run { send in
             await send(.stamp(.supportResolved(await service.supportsStamps)))
             await send(.chapter(.mutationSupportResolved(await service.supportsChapterMutations)))
-            let extraction = try await service.extractArchiveForReading(id: id)
+            let extraction = try await ArchiveExtraction.extractForReading(id: id, using: service)
 
             if extraction.pages.isEmpty {
                 logger.error("server returned empty pages. id=\(id)")
@@ -688,7 +689,7 @@ private extension ArchiveReaderFeature {
                 }
             guard let currentArchive = state.allArchives[id: state.currentArchiveId] else { return }
             let archive = currentArchive.wrappedValue
-            try await service.saveAndCacheArchive(archive, pages: pages, database: database)
+            try await cacheDownloadService.saveAndCacheArchive(archive, pages: pages, database: database)
             await send(.finishDownloadPages)
         } catch: { error, send in
             logger.error("failed to cache archive \(error)")
@@ -703,7 +704,7 @@ private extension ArchiveReaderFeature {
                 let errorMessage = String(localized: "archive.cache.remove.failed")
                 await send(.setError(errorMessage))
             } else {
-                await service.removeCachedPages(archiveId: id)
+                await cacheDownloadService.removeCachedPages(archiveId: id)
                 await send(.removeCacheSuccess)
             }
         } catch: { [id = state.currentArchiveId] error, send in

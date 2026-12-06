@@ -232,8 +232,7 @@ class LANreaderTests: LANreaderTestCase {
         let store = withDependencies {
             $0.defaultAppStorage = defaults
             $0.lanraragiService = LANraragiService(
-                connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey),
-                backgroundSessionConfiguration: .ephemeral
+                connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
             )
             $0.translatorService = TranslatorService()
         } operation: { TestStore(initialState: state) { PageFeature() } }
