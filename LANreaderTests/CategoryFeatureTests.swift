@@ -12,7 +12,7 @@ final class CategoryFeatureTests: LANreaderTestCase {
     private let testConnection = ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
 
     private func makeService() -> LANraragiService {
-        LANraragiService(connection: testConnection, backgroundSessionConfiguration: .ephemeral)
+        LANraragiService(connection: testConnection)
     }
 
     @MainActor

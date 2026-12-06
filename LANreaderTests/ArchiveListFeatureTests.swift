@@ -444,12 +444,13 @@ final class ArchiveListFeatureTests: LANreaderTestCase {
         let cover = Data([0xFF, 0xD8, 0xFF, 0xDB])
         var thumbnail = ArchiveThumbnail(id: archiveId, thumbnail: cover, lastUpdate: Date())
         try database.saveArchiveThumbnail(&thumbnail)
-        let service = try await makeStubbedPageDownloadService(for: self, archiveIds: [archiveId])
+        let services = try await makeStubbedPageDownloadService(for: self, archiveIds: [archiveId])
         let store = TestStore(initialState: initialState) {
             ArchiveListFeature()
         } withDependencies: {
             $0.appDatabase = database
-            $0.lanraragiService = service
+            $0.lanraragiService = services.api
+            $0.cacheDownloadService = services.cache
         }
         store.timeout = .seconds(5)
 
@@ -588,10 +589,14 @@ struct TwoArchiveLists {
 func makeStubbedPageDownloadService(
     for test: XCTestCase,
     archiveIds: [String]
-) async throws -> LANraragiService {
-    let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
-    _ = try await service.verifyClient(
+) async throws -> (api: LANraragiService, cache: CacheDownloadService) {
+    let api = LANraragiService()
+    _ = try await api.verifyClient(
         connection: ServerConnection(url: "https://localhost", apiKey: "apiKey")
+    )
+    let cache = CacheDownloadService(
+        connectionProvider: { await api.currentConnection },
+        sessionConfiguration: .ephemeral
     )
     for id in archiveIds {
         stub(condition: isHost("localhost") && isPath("/api/archives/\(id)/page") && isMethodGET()) { @Sendable _ in
@@ -600,18 +605,18 @@ func makeStubbedPageDownloadService(
     }
     test.addTeardownBlock {
         for id in archiveIds {
-            await service.removeCachedPages(archiveId: id)
+            await cache.removeCachedPages(archiveId: id)
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while ContinuousClock.now < deadline {
-            let active = await service.activeCacheDownloadIDs()
+            let active = await cache.activeCacheDownloadIDs()
             if archiveIds.allSatisfy({ !active.contains($0) }) {
                 break
             }
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
-    return service
+    return (api, cache)
 }
 
 /// Stubs `/api/search` only for the given `start` offset, so a mismatched offset simply

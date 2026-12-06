@@ -75,6 +75,7 @@ import GRDBQuery
     }
 
     @Dependency(\.lanraragiService) var service
+    @Dependency(\.cacheDownloadService) var cacheDownloadService
     @Dependency(\.appDatabase) var database
 
     public var body: some ReducerOf<Self> {
@@ -126,7 +127,7 @@ import GRDBQuery
                             ))
                             return
                         }
-                        await service.removeCachedPages(archiveId: id)
+                        await cacheDownloadService.removeCachedPages(archiveId: id)
                         await send(.deleteSuccess)
                     } catch: { [id = state.archive.id] error, send in
                         logger.error("failed to remove archive cache, id=\(id) \(error)")

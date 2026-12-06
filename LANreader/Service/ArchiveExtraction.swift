@@ -15,21 +15,34 @@ public struct ReaderExtractedPage: Equatable, Sendable {
 
 private let archiveExtractionLogger = Logger(label: "ArchiveExtraction")
 
-extension LANraragiService {
-    func extractArchiveForReading(
-        id: String
+enum ArchiveExtraction {
+    static func extractForReading(
+        id: String,
+        using service: LANraragiService
+    ) async throws -> (pages: [ReaderExtractedPage], tankoubonDetails: TankoubonDetailsMetadata?) {
+        try await extractForReading(
+            id: id,
+            extractArchive: { try await service.extractArchive(id: $0) },
+            retrieveFullTankoubon: { try await service.retrieveFullTankoubon(id: $0) }
+        )
+    }
+
+    static func extractForReading(
+        id: String,
+        extractArchive: @Sendable (String) async throws -> ArchiveExtractResponse,
+        retrieveFullTankoubon: @Sendable (String) async throws -> TankoubonFullResponse
     ) async throws -> (pages: [ReaderExtractedPage], tankoubonDetails: TankoubonDetailsMetadata?) {
         guard id.isTankoubonArchiveId else {
-            let response = try await extractArchive(id: id)
+            let response = try await extractArchive(id)
             return (
-                pages: Self.extractedPages(from: response.pages, archiveId: id),
+                pages: extractedPages(from: response.pages, archiveId: id),
                 tankoubonDetails: nil
             )
         }
 
-        let tankoubon = try await retrieveFullTankoubon(id: id)
+        let tankoubon = try await retrieveFullTankoubon(id)
         var details = TankoubonDetailsMetadata(response: tankoubon)
-        let archiveIds = Self.tankoubonArchiveIds(from: tankoubon)
+        let archiveIds = tankoubonArchiveIds(from: tankoubon)
         let archiveMetadata = Dictionary(
             (tankoubon.result.fullData ?? []).map { ($0.arcid, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -43,18 +56,18 @@ extension LANraragiService {
 
         for archiveId in archiveIds {
             let metadata = archiveMetadata[archiveId]
-            let response = try await extractArchive(id: archiveId)
+            let response = try await extractArchive(archiveId)
             if response.pages.isEmpty {
                 archiveExtractionLogger.error("server returned empty pages. id=\(archiveId)")
             }
-            let extractedPages = Self.extractedPages(from: response.pages, archiveId: archiveId)
-            let chapterResult = Self.tankoubonChapters(
+            let extracted = extractedPages(from: response.pages, archiveId: archiveId)
+            let chapterResult = tankoubonChapters(
                 from: metadata,
                 pageOffset: pages.count,
-                extractedPageCount: extractedPages.count
+                extractedPageCount: extracted.count
             )
             chapters.append(contentsOf: chapterResult.chapters)
-            if let metadata, !metadata.title.isEmpty, !extractedPages.isEmpty {
+            if let metadata, !metadata.title.isEmpty, !extracted.isEmpty {
                 details.defaultChapters.append(
                     ArchiveChapter(name: metadata.title, page: pages.count + 1)
                 )
@@ -62,32 +75,11 @@ extension LANraragiService {
             if let automaticPage = chapterResult.automaticPage {
                 details.automaticChapterPages.insert(automaticPage)
             }
-            pages.append(contentsOf: extractedPages)
+            pages.append(contentsOf: extracted)
         }
 
         details.toc = chapters.isEmpty ? nil : chapters
         return (pages: pages, tankoubonDetails: details)
-    }
-
-    nonisolated func saveAndCacheArchive(
-        _ archive: ArchiveItem,
-        pages: [ReaderExtractedPage],
-        toc: [ArchiveChapter]? = nil,
-        database: AppDatabase
-    ) async throws {
-        var cache = ArchiveCache(
-            id: archive.id,
-            title: archive.name,
-            tags: archive.tags,
-            thumbnail: (try? database.readArchiveThumbnail(archive.id))?.thumbnail,
-            cached: false,
-            totalPages: pages.count,
-            toc: toc ?? archive.toc,
-            lastUpdate: Date(),
-            progress: archive.progress
-        )
-        try database.saveCache(&cache)
-        try await cachePages(archiveId: archive.id, pages: pages)
     }
 
     private static func tankoubonArchiveIds(from response: TankoubonFullResponse) -> [String] {

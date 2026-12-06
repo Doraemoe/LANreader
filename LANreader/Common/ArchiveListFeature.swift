@@ -86,6 +86,7 @@ import SwiftUI
     }
 
     @Dependency(\.lanraragiService) var service
+    @Dependency(\.cacheDownloadService) var cacheDownloadService
     @Dependency(\.appDatabase) var database
 
     public var body: some ReducerOf<Self> {

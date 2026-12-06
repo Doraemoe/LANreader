@@ -89,10 +89,11 @@ final class ArchiveListBatchTests: LANreaderTestCase {
         state.archivesToDisplay = state.archives
         state.selectMode = .active
         state.selected = ["archive-0", "archive-2"]
-        let service = try await makeStubbedPageDownloadService(for: self, archiveIds: ["archive-0", "archive-2"])
+        let services = try await makeStubbedPageDownloadService(for: self, archiveIds: ["archive-0", "archive-2"])
         let store = TestStore(initialState: state) { ArchiveListFeature() } withDependencies: {
             $0.appDatabase = database
-            $0.lanraragiService = service
+            $0.lanraragiService = services.api
+            $0.cacheDownloadService = services.cache
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off

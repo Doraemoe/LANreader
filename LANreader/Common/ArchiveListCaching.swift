@@ -23,13 +23,13 @@ extension ArchiveListFeature {
         }
         state.cachingArchiveIds.insert(id)
         return .run(priority: .utility) { send in
-            let extraction = try await service.extractArchiveForReading(id: id)
+            let extraction = try await ArchiveExtraction.extractForReading(id: id, using: service)
             guard !extraction.pages.isEmpty else {
                 await send(.cacheArchiveFailed(id, String(localized: "error.page.empty")))
                 return
             }
 
-            try await service.saveAndCacheArchive(
+            try await cacheDownloadService.saveAndCacheArchive(
                 archive,
                 pages: extraction.pages,
                 toc: extraction.tankoubonDetails?.toc,

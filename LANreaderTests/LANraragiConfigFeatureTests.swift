@@ -59,7 +59,7 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
         state.formUrl = "http://100.64.0.1:3000"
         state.formKey = "apiKey"
 
-        let isolatedService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let isolatedService = LANraragiService()
         let store = withDependencies {
             $0.lanraragiService = isolatedService
         } operation: {

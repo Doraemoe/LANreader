@@ -12,8 +12,23 @@ final class CacheDownloadTests: LANreaderTestCase {
 
     private static func makeService() -> LANraragiService {
         LANraragiService(
-            connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey),
-            backgroundSessionConfiguration: .ephemeral
+            connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
+        )
+    }
+
+    private static func makeCacheService(for service: LANraragiService) -> CacheDownloadService {
+        CacheDownloadService(
+            connectionProvider: { await service.currentConnection },
+            sessionConfiguration: .ephemeral
+        )
+    }
+
+    private static func makeCacheService(
+        connection: ServerConnection = ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
+    ) -> CacheDownloadService {
+        CacheDownloadService(
+            connectionProvider: { connection },
+            sessionConfiguration: .ephemeral
         )
     }
 
@@ -52,6 +67,7 @@ final class CacheDownloadTests: LANreaderTestCase {
             }
         }
         let service = Self.makeService()
+        let cacheService = Self.makeCacheService(for: service)
         await service.checkServerVersion(connection: testConnection)
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
@@ -60,6 +76,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
             $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService
             $0.continuousClock = clock
         }
         store.timeout = .seconds(5)
@@ -69,7 +86,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         offline.withLock { $0 = false }
         let task = await store.send(.retryCache(id))
         await store.receive(.retryCacheFinished(id))
-        try await waitForCacheDownloads(service, archiveId: id)
+        try await waitForCacheDownloads(cacheService, archiveId: id)
         await receiveCompletionAfterDownloads(store, clock: clock, archiveId: id)
         await task.finish()
         XCTAssertEqual(requests.withLock { $0 }, [
@@ -105,23 +122,22 @@ final class CacheDownloadTests: LANreaderTestCase {
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
-        let service = Self.makeService()
-        let clock = TestClock()
+        let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
         let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
             $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService
             $0.continuousClock = clock
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off
         let task = await store.send(.retryCache(id)) {
-            $0.failedDownloads.remove(id)
-            $0.retryingDownloads.insert(id)
+            $0.failedDownloads.remove(id); $0.retryingDownloads.insert(id)
         }
         await store.send(.retryCache(id))
         allowFiles.signal()
         await store.receive(.retryCacheFinished(id)) { $0.retryingDownloads.remove(id) }
-        try await waitForCacheDownloads(service, archiveId: id)
+        try await waitForCacheDownloads(cacheService, archiveId: id)
         await receiveCompletionAfterDownloads(store, clock: clock, archiveId: id) {
             $0.downloading.removeValue(forKey: id)
         }
@@ -166,6 +182,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
             $0.lanraragiService = Self.makeService()
+            $0.cacheDownloadService = Self.makeCacheService()
             $0.continuousClock = TestClock()
         }
         store.timeout = .seconds(5)
@@ -189,12 +206,12 @@ final class CacheDownloadTests: LANreaderTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Page-Number"), expected)
             return HTTPStubsResponse(data: good, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
         }
-        let service = Self.makeService()
-        try await service.cachePages(archiveId: id, pages: [
+        let cacheService = Self.makeCacheService()
+        try await cacheService.cachePages(archiveId: id, pages: [
             ReaderExtractedPage(archiveId: "a", path: "/cache-tank/a", archivePageNumber: 1),
             ReaderExtractedPage(archiveId: "b", path: "/cache-tank/b", archivePageNumber: 1)
         ])
-        try await waitForCacheDownloads(service, archiveId: id)
+        try await waitForCacheDownloads(cacheService, archiveId: id)
         XCTAssertEqual(ImageService.shared.validStoredPageNumbers(folderUrl: folder, totalPages: 2), [1, 2])
     }
 
@@ -339,17 +356,17 @@ final class CacheDownloadTests: LANreaderTestCase {
         let database = try AppDatabase(DatabaseQueue())
         var thumbnail = ArchiveThumbnail(id: id, thumbnail: good, lastUpdate: Date())
         try database.saveArchiveThumbnail(&thumbnail)
-        let service = Self.makeService()
+        let cacheService = Self.makeCacheService()
         let store = TestStore(initialState: state) { ArchiveReaderFeature() } withDependencies: {
             $0.appDatabase = database
-            $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off
         await store.send(.downloadPages)
         await store.receive(.finishDownloadPages)
         await store.finish()
-        try await waitForCacheDownloads(service, archiveId: id)
+        try await waitForCacheDownloads(cacheService, archiveId: id)
         XCTAssertEqual(requests.withLock { $0.sorted() }, [1, 2])
         XCTAssertEqual(try database.readCache(id)?.totalPages, 2)
         XCTAssertEqual(try database.readCache(id)?.thumbnail, good)
@@ -359,7 +376,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testBackgroundCacheRejectsErrorResponsesAndInvalidImages() async throws {
-        let cacheService = Self.makeService()
+        let cacheService = Self.makeCacheService()
         let id = "cacheReject-" + UUID().uuidString
         let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -382,7 +399,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testCacheRetryKeepsValidPagesAndDoesNotDuplicateActiveRequests() async throws {
-        let cacheService = Self.makeService()
+        let cacheService = Self.makeCacheService()
         let id = "cacheRetry-" + UUID().uuidString
         let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -414,7 +431,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testCachingAgainAfterRemovalStoresPages() async throws {
-        let cacheService = Self.makeService()
+        let cacheService = Self.makeCacheService()
         let id = "cacheRecache-" + UUID().uuidString
         let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -439,13 +456,15 @@ final class CacheDownloadTests: LANreaderTestCase {
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
-        let service = Self.makeService()
-        try await service.cachePages(archiveId: id, pages: cacheTestPages(id: id, pathPrefix: "/cache-feature-remove/"))
+        let cacheService = Self.makeCacheService()
+        try await cacheService.cachePages(
+            archiveId: id, pages: cacheTestPages(id: id, pathPrefix: "/cache-feature-remove/")
+        )
         var initialState = CacheFeature.State()
         initialState.downloading[id] = PageProgress(current: 0, total: 3)
         let store = TestStore(initialState: initialState) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
-            $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService
             $0.continuousClock = TestClock()
         }
         store.timeout = .seconds(5)
@@ -453,7 +472,7 @@ final class CacheDownloadTests: LANreaderTestCase {
 
         await store.send(.removeCache(id)) { $0.downloading.removeValue(forKey: id) }
         await store.finish()
-        try await waitForCacheDownloads(service, archiveId: id)
+        try await waitForCacheDownloads(cacheService, archiveId: id)
         try await Task.sleep(for: .milliseconds(500))
 
         XCTAssertNil(try database.readCache(id))
@@ -461,7 +480,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testBackgroundCacheTransportFailureLeavesNoPageOrActiveDownload() async throws {
-        let cacheService = Self.makeService()
+        let cacheService = Self.makeCacheService()
         let id = "cacheTransport-" + UUID().uuidString
         stub(condition: isHost("localhost") && isPath("/cache-transport")) { @Sendable _ in
             HTTPStubsResponse(error: URLError(.notConnectedToInternet))
@@ -473,6 +492,72 @@ final class CacheDownloadTests: LANreaderTestCase {
         XCTAssertNil(ImageService.shared.storedImagePath(
             folderUrl: PageStorage.cachePath?.appendingPathComponent(id), pageNumber: "1"
         ))
+    }
+}
+
+extension CacheDownloadTests {
+    func testCacheDownloadReadsUpdatedConnectionFromProvider() async throws {
+        let id = "cacheConnection-" + UUID().uuidString
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let connection = OSAllocatedUnfairLock(
+            initialState: ServerConnection(url: "https://first.example", apiKey: "oldKey")
+        )
+        let good = cacheTestImageData()
+        stub(condition: isHost("second.example")
+                && isPath("/conn-page/1")
+                && hasHeaderNamed("Authorization", value: "Bearer bmV3S2V5")) { @Sendable _ in
+            HTTPStubsResponse(data: good, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+        }
+        let cacheService = CacheDownloadService(
+            connectionProvider: { connection.withLock { $0 } },
+            sessionConfiguration: .ephemeral
+        )
+        connection.withLock { $0 = ServerConnection(url: "https://second.example", apiKey: "newKey") }
+        try await cacheService.cachePages(archiveId: id, pages: [
+            ReaderExtractedPage(archiveId: id, path: "/conn-page/1", archivePageNumber: 1)
+        ])
+        try await waitForCacheDownloads(cacheService, archiveId: id)
+        XCTAssertEqual(ImageService.shared.validStoredPageNumbers(folderUrl: folder, totalPages: 1), [1])
+    }
+
+    func testRemovingCacheWhileResolvingConnectionSkipsEnqueuingDownloads() async throws {
+        let id = "cacheRemoveRace-" + UUID().uuidString
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let providerContinuation = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        stub(condition: isHost("localhost") && pathStartsWith("/race-page/")) { @Sendable _ in
+            requests.withLock { $0 += 1 }
+            return HTTPStubsResponse(data: Data(), statusCode: 200, headers: nil)
+        }
+        let connection = testConnection
+        let cacheService = CacheDownloadService(
+            connectionProvider: {
+                await withCheckedContinuation { continuation in
+                    providerContinuation.withLock { $0 = continuation }
+                    enteredContinuation.yield()
+                }
+                return connection
+            },
+            sessionConfiguration: .ephemeral
+        )
+        let caching = Task {
+            try await cacheService.cachePages(archiveId: id, pages: [
+                ReaderExtractedPage(archiveId: id, path: "/race-page/1", archivePageNumber: 1)
+            ])
+        }
+        for await _ in enteredStream { break }
+        await cacheService.removeCachedPages(archiveId: id)
+        let resumed = providerContinuation.withLock { value in
+            let current = value
+            value = nil
+            return current
+        }
+        resumed?.resume()
+        try await caching.value
+        XCTAssertEqual(requests.withLock { $0 }, 0)
+        let activeIDs = await cacheService.activeCacheDownloadIDs()
+        XCTAssertFalse(activeIDs.contains(id))
     }
 
 }
@@ -556,7 +641,7 @@ private func cacheTestPages(id: String, pathPrefix: String, count: Int = 3) -> [
     (1...count).map { ReaderExtractedPage(archiveId: id, path: "\(pathPrefix)\($0)", archivePageNumber: $0) }
 }
 
-private func waitForCacheDownloads(_ service: LANraragiService, archiveId: String) async throws {
+private func waitForCacheDownloads(_ service: CacheDownloadService, archiveId: String) async throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while await service.activeCacheDownloadIDs().contains(archiveId) {
         guard ContinuousClock.now < deadline else {

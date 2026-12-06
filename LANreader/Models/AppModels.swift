@@ -172,6 +172,24 @@ public struct ServerConnection: Equatable, Sendable {
         !url.isEmpty
     }
 
+    var encodedApiKey: String {
+        Data(apiKey.utf8).base64EncodedString()
+    }
+
+    func resolvePageURL(_ page: String) -> URL {
+        URL(string: page, relativeTo: domainURL)!.absoluteURL
+    }
+
+    private var domainURL: URL? {
+        guard let url = URL(string: url),
+              let scheme = url.scheme,
+              let host = url.host else {
+            return nil
+        }
+        let portPart = url.port.map { ":\($0)" } ?? ""
+        return URL(string: "\(scheme)://\(host)\(portPart)")
+    }
+
     static func load(from storage: UserDefaults) -> ServerConnection {
         ServerConnection(
             url: storage.string(forKey: SettingsKey.lanraragiUrl) ?? "",
