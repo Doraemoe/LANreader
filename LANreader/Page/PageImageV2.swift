@@ -1,5 +1,4 @@
 import ComposableArchitecture
-import Alamofire
 import SwiftUI
 import Logging
 
@@ -71,8 +70,6 @@ import Logging
 
     public enum Action: Equatable {
         case load(Bool)
-        case subscribeToProgress(DownloadRequest)
-        case cancelSubscribeImageProgress
         case setProgress(Double)
         case setStoredImage(shouldDisplayAsSplitPages: Bool)
         case storedImageResolved(shouldDisplayAsSplitPages: Bool)
@@ -87,26 +84,11 @@ import Logging
 
     public enum CancelId: Sendable {
         case imageLoad
-        case imageProgress
     }
 
     public var body: some ReducerOf<Self> {
         Reduce { state, action in
             switch action {
-            case let .subscribeToProgress(progress):
-                return .run(priority: .utility) { send in
-                    var step: Double = 0.0
-                    for await progress in progress.downloadProgress() {
-                        let percentage = progress.fractionCompleted
-                        if percentage > step {
-                            await send(.setProgress(percentage))
-                            step =  percentage + 0.1
-                        }
-                    }
-                }
-                .cancellable(id: CancelId.imageProgress)
-            case .cancelSubscribeImageProgress:
-                return .cancel(id: CancelId.imageProgress)
             case let .load(force):
                 guard !state.loading || force else {
                     return .none
@@ -149,22 +131,33 @@ import Logging
                     ? TranslationSettings.load(from: appStorage)
                     : nil
                 return .run { [state] send in
-                    await send(.cancelSubscribeImageProgress)
-
                     do {
-                        let task = await service.fetchArchivePage(page: state.pageId)
-                        await send(.subscribeToProgress(task))
-                        let imageUrl = try await task
-                            .serializingDownloadedFileURL()
-                            .value
-                        await send(.cancelSubscribeImageProgress)
+                        var step = 0.0
+                        var downloadedURL: URL?
+                        let downloadStream = await service.fetchArchivePage(page: state.pageId)
+                        for try await event in downloadStream {
+                            switch event {
+                            case let .progress(percentage):
+                                if percentage > step {
+                                    await send(.setProgress(percentage))
+                                    step = percentage + 0.1
+                                }
+                            case let .completed(fileURL):
+                                downloadedURL = fileURL
+                            }
+                        }
+                        try Task.checkCancellation()
+                        guard let imageUrl = downloadedURL else {
+                            await send(.setError(String(localized: "archive.page.store.failed")))
+                            return
+                        }
 
                         let animated = imageService.isAnimatedImage(imageUrl: imageUrl)
                         var translated: Data?
                         if let translationSettings, !animated {
                             await send(.setProgress(2.0))
 
-                            guard let request = await translatorService.translatePage(
+                            guard let statusStream = await translatorService.translatePage(
                                 original: imageUrl,
                                 settings: translationSettings
                             ) else {
@@ -176,8 +169,6 @@ import Logging
                                 return
                             }
 
-                            let handler = TranslationStreamHandler()
-                            let statusStream = await handler.processStreamResponse(request)
                             var lastCode = ""
                             for try await status in statusStream {
                                 switch status {
@@ -186,7 +177,7 @@ import Logging
                                         let translationString = String(
                                             localized: "archive.page.translate.progress"
                                         )
-                                        let progressString = handler.handleProgressCode(code: code)
+                                        let progressString = TranslationStatus.localizedProgress(code: code)
                                         lastCode = code
                                         await send(
                                             .setTranslationStatus("\(translationString) \(progressString)")
@@ -206,6 +197,7 @@ import Logging
                                     translated = data
                                 }
                             }
+                            try Task.checkCancellation()
                         }
 
                         guard let storedURL = imageService.storePageImage(
@@ -224,10 +216,8 @@ import Logging
                             )
                         )
                     } catch is CancellationError {
-                        await send(.cancelSubscribeImageProgress)
                     } catch {
                         logger.error("failed to load image. \(error)")
-                        await send(.cancelSubscribeImageProgress)
                         await send(.setError(error.localizedDescription))
                     }
                 }

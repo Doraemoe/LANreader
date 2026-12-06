@@ -164,29 +164,31 @@ class LANreaderTests: LANreaderTestCase {
     func testTranslatorServiceUsesPassedSettingsAndIgnoresGlobalDefaults() async throws {
         UserDefaults.standard.set("https://global.invalid", forKey: SettingsKey.translationUrl)
         UserDefaults.standard.set(0.0, forKey: SettingsKey.translationUnclipRatio)
-
         let imageFile = tempDirectory.appendingPathComponent("source.jpg")
         try makeJPEGData(color: .blue).write(to: imageFile)
 
         let service = TranslatorService()
-        let emptyUrlRequest = await service.translatePage(
-            original: imageFile,
-            settings: TranslationSettings(url: "   ")
-        )
-        XCTAssertNil(emptyUrlRequest)
+        let emptyStream = await service.translatePage(original: imageFile, settings: TranslationSettings(url: "   "))
+        XCTAssertNil(emptyStream)
 
-        let request = await service.translatePage(
-            original: imageFile,
-            settings: TranslationSettings(url: "https://passed.example", targetLang: .ENG)
+        let expected = makeJPEGData(color: .green), payload = makeTranslationCompletedFrame(data: expected)
+        let captured = OSAllocatedUnfairLock<(URL?, Data?)>(initialState: (nil, nil))
+        stub(condition: isHost("passed.example") && isPath("/translate/with-form/image/stream")) { @Sendable req in
+            captured.withLock { $0 = (req.url, req.ohhttpStubs_httpBody) }
+            return HTTPStubsResponse(data: payload, statusCode: 200, headers: nil)
+        }
+        let maybeStream = await service.translatePage(
+            original: imageFile, settings: TranslationSettings(url: "https://passed.example", targetLang: .ENG)
         )
-        let urlRequest = try XCTUnwrap(request?.convertible.asURLRequest())
-        XCTAssertEqual(urlRequest.url?.absoluteString, "https://passed.example/translate/with-form/image/stream")
-
-        let configJSON = try XCTUnwrap(extractTranslationConfigJSON(from: urlRequest.httpBody))
-        let detector = configJSON["detector"] as? [String: Any]
-        let translator = configJSON["translator"] as? [String: Any]
-        XCTAssertEqual(detector?["unclip_ratio"] as? Double, 2.3)
-        XCTAssertEqual(translator?["target_lang"] as? String, "ENG")
+        let stream = try XCTUnwrap(maybeStream)
+        var completed: Data?
+        for try await status in stream { if case let .completed(data) = status { completed = data } }
+        let (requestURL, requestBody) = captured.withLock { $0 }
+        XCTAssertEqual(requestURL?.absoluteString, "https://passed.example/translate/with-form/image/stream")
+        XCTAssertEqual(completed, expected)
+        let config = try XCTUnwrap(extractTranslationConfigJSON(from: requestBody))
+        XCTAssertEqual((config["detector"] as? [String: Any])?["unclip_ratio"] as? Double, 2.3)
+        XCTAssertEqual((config["translator"] as? [String: Any])?["target_lang"] as? String, "ENG")
     }
 
     @MainActor
@@ -784,10 +786,8 @@ private func extractTranslationConfigData(from body: Data?) -> Data? {
 }
 
 private func extractTranslationConfigJSON(from body: Data?) -> [String: Any]? {
-    guard let jsonData = extractTranslationConfigData(from: body) else {
-        return nil
-    }
-    return try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
+    extractTranslationConfigData(from: body)
+        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
 }
 
 private func makeTranslationCompletedFrame(data: Data) -> Data {

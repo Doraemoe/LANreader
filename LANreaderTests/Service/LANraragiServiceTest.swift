@@ -2,7 +2,6 @@
 // Created on 7/10/20.
 //
 
-import Alamofire
 import ComposableArchitecture
 import XCTest
 import os
@@ -244,7 +243,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let capabilities = await localService.capabilities
         XCTAssertEqual(capabilities, ServerCapabilities(serverVersion: "0.9.80", supportsServerProgress: false))
 
-        let categories = try await localService.retrieveCategories().value
+        let categories = try await localService.retrieveCategories()
         XCTAssertTrue(categories.isEmpty)
     }
 
@@ -324,7 +323,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         _ = try await service.verifyClient(
             connection: ServerConnection(url: "https://other.example", apiKey: "newKey")
         )
-        let categories = try await service.retrieveCategories().value
+        let categories = try await service.retrieveCategories()
 
         XCTAssertTrue(categories.isEmpty)
         // The service is shared, so point it back at the test server for later tests.
@@ -348,7 +347,11 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
             XCTFail("Expected an unauthorized server to fail verification")
         } catch {
-            XCTAssertEqual((error as? AFError)?.responseCode, 401)
+            guard case let .httpStatus(statusCode, _) = error as? LANraragiError else {
+                XCTFail("Expected LANraragiError.httpStatus, got \(error)")
+                return
+            }
+            XCTAssertEqual(statusCode, 401)
         }
 
         // A failed verification keeps using the server and key that already work.
@@ -358,7 +361,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                 && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { _ in
             HTTPStubsResponse(data: Data("[]".utf8), statusCode: 200, headers: ["Content-Type": "application/json"])
         }
-        let categories = try await service.retrieveCategories().value
+        let categories = try await service.retrieveCategories()
         XCTAssertTrue(categories.isEmpty)
     }
 
@@ -445,7 +448,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: response, statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.retrieveStamps(id: archiveId, page: 3).value
+        let actual = try await service.retrieveStamps(id: archiveId, page: 3)
 
         XCTAssertEqual(
             actual.result,
@@ -469,7 +472,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: response, statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.retrieveStampedPages(id: archiveId).value
+        let actual = try await service.retrieveStampedPages(id: archiveId)
         XCTAssertEqual(actual.pages, [1, 3, 5])
     }
 
@@ -483,7 +486,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: response, statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.retrieveStampedPages(id: archiveId).value
+        let actual = try await service.retrieveStampedPages(id: archiveId)
         XCTAssertTrue(actual.pages.isEmpty)
     }
 
@@ -514,7 +517,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             page: 3,
             content: "Translation note",
             position: "12.5,34.0"
-        ).value
+        )
 
         XCTAssertEqual(
             actual,
@@ -548,7 +551,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             id: archiveId,
             page: 3,
             title: "Chapter & notes"
-        ).value
+        )
 
         XCTAssertEqual(actual.success, 1)
     }
@@ -569,7 +572,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.deleteArchiveChapter(id: archiveId, page: 3).value
+        let actual = try await service.deleteArchiveChapter(id: archiveId, page: 3)
 
         XCTAssertEqual(actual.success, 1)
     }
@@ -596,7 +599,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.updateStamp(id: stampId, content: "Updated note & detail").value
+        let actual = try await service.updateStamp(id: stampId, content: "Updated note & detail")
 
         XCTAssertEqual(actual.success, 1)
     }
@@ -622,7 +625,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.deleteStamp(id: stampId).value
+        let actual = try await service.deleteStamp(id: stampId)
 
         XCTAssertEqual(actual.success, 1)
     }
@@ -731,6 +734,105 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(requests.withLock { $0 }, [true, false])
     }
 
+    func testLowDataModeErrorMapsToBlockedByLowDataMode() async throws {
+        try await configureVerifiedClient()
+        stub(condition: isHost("localhost") && isPath("/api/archives/id/thumbnail")) { @Sendable _ in
+            HTTPStubsResponse(error: URLError(
+                .notConnectedToInternet,
+                userInfo: [
+                    NSURLErrorNetworkUnavailableReasonKey: URLError.NetworkUnavailableReason.constrained.rawValue
+                ]
+            ))
+        }
+
+        do {
+            _ = try await service.retrieveGeneratedArchiveThumbnail(
+                id: "id", page: 5, cacheBust: 99, background: true
+            )
+            XCTFail("Expected Low Data Mode error")
+        } catch {
+            XCTAssertEqual(error as? LANraragiError, .blockedByLowDataMode)
+        }
+    }
+
+    func testFetchArchivePageStreamsCompletion() async throws {
+        try await configureVerifiedClient()
+        let expected = Data([0xFF, 0xD8, 0xFF, 0xE0])
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/id/page")
+                && containsQueryParams(["path": "001.jpg"])
+                && isMethodGET()
+                && hasHeaderNamed("Authorization", value: "Bearer YXBpS2V5")) { @Sendable _ in
+            HTTPStubsResponse(data: expected, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+        }
+
+        let stream = await service.fetchArchivePage(page: "./api/archives/id/page?path=001.jpg")
+        var completedURL: URL?
+        for try await event in stream {
+            if case let .completed(url) = event {
+                completedURL = url
+            }
+        }
+        let downloadedURL = try XCTUnwrap(completedURL)
+        defer { try? FileManager.default.removeItem(at: downloadedURL) }
+        XCTAssertEqual(try Data(contentsOf: downloadedURL), expected)
+    }
+
+    func testFetchArchivePageMapsHTTP404ToLANraragiError() async throws {
+        try await configureVerifiedClient()
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/id/page")
+                && containsQueryParams(["path": "missing.jpg"])) { @Sendable _ in
+            HTTPStubsResponse(data: Data(), statusCode: 404, headers: nil)
+        }
+
+        let stream = await service.fetchArchivePage(page: "./api/archives/id/page?path=missing.jpg")
+        do {
+            for try await _ in stream {}
+            XCTFail("Expected 404 download error")
+        } catch {
+            guard case let .httpStatus(statusCode, _) = error as? LANraragiError else {
+                XCTFail("Expected LANraragiError.httpStatus, got \(error)")
+                return
+            }
+            XCTAssertEqual(statusCode, 404)
+        }
+    }
+
+    func testFetchArchivePageCancellationCancelsDownload() async throws {
+        try await configureVerifiedClient()
+        let started = DispatchSemaphore(value: 0)
+        stub(condition: isHost("localhost")
+                && isPath("/api/archives/id/page")
+                && containsQueryParams(["path": "slow.jpg"])) { @Sendable _ in
+            started.signal()
+            return HTTPStubsResponse(
+                data: Data(repeating: 0xAA, count: 1024),
+                statusCode: 200,
+                headers: ["Content-Type": "image/jpeg"]
+            ).requestTime(5, responseTime: 5)
+        }
+
+        let service = try XCTUnwrap(service)
+        let startTime = ContinuousClock.now
+        let downloadTask = Task {
+            let stream = await service.fetchArchivePage(page: "./api/archives/id/page?path=slow.jpg")
+            for try await _ in stream {}
+            try Task.checkCancellation()
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        downloadTask.cancel()
+
+        do {
+            try await downloadTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            XCTAssertLessThan(ContinuousClock.now - startTime, .seconds(3))
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
     func testUpdateArchiveThumbnailSendsPageAsQueryParameter() async throws {
         try await configureVerifiedClient()
 
@@ -743,7 +845,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: Data(body.utf8), statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.updateArchiveThumbnail(id: "id", page: 4).value
+        let actual = try await service.updateArchiveThumbnail(id: "id", page: 4)
         XCTAssertEqual(actual, body)
     }
 
@@ -768,7 +870,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.queuePageThumbnails(id: "id").value
+        let actual = try await service.queuePageThumbnails(id: "id")
         XCTAssertEqual(actual.job, 42)
         XCTAssertNil(actual.message)
         XCTAssertEqual(actual.operation, "generate_page_thumbnails")
@@ -796,7 +898,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.queuePageThumbnails(id: "id").value
+        let actual = try await service.queuePageThumbnails(id: "id")
         XCTAssertNil(actual.job)
         XCTAssertEqual(actual.message, "No job queued, all thumbnails already exist.")
         XCTAssertEqual(actual.operation, "generate_page_thumbnails")
@@ -827,7 +929,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.queueUrlDownload(downloadUrl: downloadUrl).value
+        let actual = try await service.queueUrlDownload(downloadUrl: downloadUrl)
         XCTAssertEqual(actual.job, 86)
         XCTAssertEqual(actual.operation, "download_url")
         XCTAssertEqual(actual.success, 1)
@@ -945,10 +1047,10 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let created = try await service.createTankoubon(name: "New Tank").value
+        let created = try await service.createTankoubon(name: "New Tank")
         let updated = try await service.updateTankoubon(
             id: try XCTUnwrap(created.tankoubonId), archives: archives
-        ).value
+        )
 
         XCTAssertEqual(created.success, 1)
         XCTAssertEqual(updated.success, 1)
@@ -1002,7 +1104,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             HTTPStubsResponse(data: imageData, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
         }
 
-        let full = try await service.retrieveFullTankoubon(id: tankId).value
+        let full = try await service.retrieveFullTankoubon(id: tankId)
         let thumbnail = try await service.retrieveTankoubonThumbnail(id: tankId)
 
         XCTAssertEqual(full.result.fullData?.first?.arcid, archiveId)
@@ -1038,8 +1140,8 @@ class LANraragiServiceTest: LANreaderTestCase {
             summary: "Summary",
             tags: "artist:test",
             appendTags: false
-        ).value
-        let delete = try await service.deleteTankoubon(id: tankId).value
+        )
+        let delete = try await service.deleteTankoubon(id: tankId)
 
         XCTAssertEqual(update.success, 1)
         XCTAssertEqual(delete.success, 1)
@@ -1068,8 +1170,8 @@ class LANraragiServiceTest: LANreaderTestCase {
             return HTTPStubsResponse(data: body, statusCode: 200, headers: nil)
         }
 
-        let thumbnail = try await service.updateTankoubonThumbnail(id: tankId, page: 4).value
-        let progress = try await service.updateTankoubonReadProgress(id: tankId, progress: 5).value
+        let thumbnail = try await service.updateTankoubonThumbnail(id: tankId, page: 4)
+        let progress = try await service.updateTankoubonReadProgress(id: tankId, progress: 5)
 
         XCTAssertEqual(thumbnail.success, 1)
         XCTAssertEqual(progress.page, 5)
@@ -1087,7 +1189,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                     statusCode: 200, headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.retrieveCategories().value
+        let actual = try await service.retrieveCategories()
         XCTAssertNotNil(actual)
         XCTAssertEqual(actual.count, 2)
         XCTAssertEqual(actual[0].archives.count, 5)
@@ -1117,7 +1219,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                     headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.extractArchive(id: "1").value
+        let actual = try await service.extractArchive(id: "1")
         XCTAssertNotNil(actual)
         XCTAssertEqual(actual.pages.count, 1)
         XCTAssertEqual(actual.pages[0], "./api/archives/abc123/page?path=def456/001.jpg")
@@ -1135,7 +1237,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                     headers: ["Content-Type": "application/json"])
         }
 
-        let actual = try await service.extractArchive(id: "1").value
+        let actual = try await service.extractArchive(id: "1")
         XCTAssertEqual(actual.pages, ["./api/archives/abc123/page?path=def456/001.jpg"])
     }
 
@@ -1155,7 +1257,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let metadata = ArchiveItem(id: "id", name: "name", extension: "zip",
                                    tags: "tags", isNew: true,
                                    progress: 0, pagecount: 10, dateAdded: 1234)
-        let actual = try await service.updateArchive(archive: metadata).value
+        let actual = try await service.updateArchive(archive: metadata)
         let expected = try FileUtils.readJsonFile(filename: "SetArchiveMetadataResponse")
         XCTAssertEqual(actual, expected)
     }
@@ -1176,7 +1278,7 @@ class LANraragiServiceTest: LANreaderTestCase {
         let metadata = ArchiveItem(id: "id", name: "name", extension: "zip",
                                    tags: "tags", isNew: true,
                                    progress: 0, pagecount: 10, dateAdded: 1234)
-        let actual = try? await service.updateArchive(archive: metadata).value
+        let actual = try? await service.updateArchive(archive: metadata)
         XCTAssertNil(actual)
     }
 
@@ -1205,7 +1307,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.databaseStats().value
+        let actual = try await service.databaseStats()
         XCTAssertEqual(actual.count, 1)
         XCTAssertEqual(actual[0].namespace, "")
         XCTAssertEqual(actual[0].text, "artbook")
@@ -1237,7 +1339,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.databaseStats().value
+        let actual = try await service.databaseStats()
         XCTAssertEqual(actual.count, 1)
         XCTAssertEqual(actual[0].namespace, "source")
     }
@@ -1270,7 +1372,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.checkJobStatus(id: 7).value
+        let actual = try await service.checkJobStatus(id: 7)
         XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
@@ -1305,7 +1407,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.checkBasicJobStatus(id: 9).value
+        let actual = try await service.checkBasicJobStatus(id: 9)
         XCTAssertEqual(actual.state, "active")
         XCTAssertEqual(actual.task, "generate_page_thumbnails")
         XCTAssertEqual(actual.processedPages, Set([1, 3]))
@@ -1340,7 +1442,7 @@ class LANraragiServiceTest: LANreaderTestCase {
             )
         }
 
-        let actual = try await service.checkJobStatus(id: 7).value
+        let actual = try await service.checkJobStatus(id: 7)
         XCTAssertEqual(actual.id, 7)
         XCTAssertEqual(actual.state, "finished")
         XCTAssertEqual(actual.task, "download_url")
@@ -1384,7 +1486,7 @@ class LANraragiServiceTest: LANreaderTestCase {
                 )
             }
             let job = try await service.checkJobStatus(id: entry.id)
-                .value.toDownloadJob(url: "https://example.com/\(entry.id)")
+                .toDownloadJob(url: "https://example.com/\(entry.id)")
             XCTAssertEqual(job.id, entry.id)
             XCTAssertFalse(job.isActive)
             XCTAssertFalse(job.isSuccess)

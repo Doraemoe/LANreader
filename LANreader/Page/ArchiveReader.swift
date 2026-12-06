@@ -581,11 +581,11 @@ private extension ArchiveReaderFeature {
                 if isTank {
                     _ = try await service.updateTankoubonReadProgress(
                         id: state.currentArchiveId, progress: pageNumber
-                    ).value
+                    )
                 } else {
                     _ = try await service.updateArchiveReadProgress(
                         id: state.currentArchiveId, progress: pageNumber
-                    ).value
+                    )
                 }
             }
         } catch: { [state] error, _ in
@@ -596,7 +596,7 @@ private extension ArchiveReaderFeature {
         return .merge(
             progressEffect,
             .run(priority: .background) { [id = state.currentArchiveId] _ in
-                _ = await service.clearNewFlag(id: id)
+                _ = try? await service.clearNewFlag(id: id)
             }
         )
     }
@@ -612,10 +612,10 @@ private extension ArchiveReaderFeature {
         return .run { [id = state.currentArchiveId, pageNumber, isTank] send in
             let thumbnailData: Data?
             if isTank {
-                _ = try await service.updateTankoubonThumbnail(id: id, page: pageNumber).value
+                _ = try await service.updateTankoubonThumbnail(id: id, page: pageNumber)
                 thumbnailData = try await service.retrieveTankoubonThumbnail(id: id)
             } else {
-                _ = try await service.updateArchiveThumbnail(id: id, page: pageNumber).value
+                _ = try await service.updateArchiveThumbnail(id: id, page: pageNumber)
                 thumbnailData = try await service.retrieveArchiveThumbnail(id: id)
             }
             guard let thumbnailData else {

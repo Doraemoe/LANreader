@@ -89,13 +89,13 @@ import GRDBQuery
                             id: tankoubonMetadata.id,
                             name: state.title,
                             tags: state.editableTags
-                        ).value
+                        )
                         await send(.updateLocalTankoubonMetadata(state.title, state.editableTags))
                     } else {
                         var archive = state.archive
                         archive.name = state.title
                         archive.tags = state.editableTags
-                        _ = try await service.updateArchive(archive: archive).value
+                        _ = try await service.updateArchive(archive: archive)
                         state.$archive.withLock { $0.name = state.title }
                         state.$archive.withLock { $0.tags = state.editableTags }
                     }
@@ -135,9 +135,9 @@ import GRDBQuery
                 }
                 return .run { [id = state.archive.id] send in
                     let response = if id.isTankoubonArchiveId {
-                        try await service.deleteTankoubon(id: id).value
+                        try await service.deleteTankoubon(id: id)
                     } else {
-                        try await service.deleteArchive(id: id).value
+                        try await service.deleteArchive(id: id)
                     }
                     if response.success == 1 {
                         await send(.deleteSuccess)
@@ -150,7 +150,7 @@ import GRDBQuery
                 }
             case .loadCategory:
                 return .run { send in
-                    let categories = try await service.retrieveCategories().value
+                    let categories = try await service.retrieveCategories()
                     let items = categories.map { $0.toCategoryItem() }
                         .sorted { $0.pinned == "1" && $1.pinned != "1" }
                     await send(.populateCategory(items))
@@ -167,7 +167,7 @@ import GRDBQuery
                     if categoryArchives?.contains(state.archive.id) == false {
                         let response = try await service.addArchiveToCategory(
                             categoryId: categoryId, archiveId: state.archive.id
-                        ).value
+                        )
                         if response.success == 1 {
                             await send(.setSuccessMessage(
                                 String(localized: "archive.category.add.success"))
@@ -191,7 +191,7 @@ import GRDBQuery
                     if categoryArchives?.contains(state.archive.id) == true {
                         let response = try await service.removeArchiveFromCategory(
                             categoryId: categoryId, archiveId: state.archive.id
-                        ).value
+                        )
                         if response.success == 1 {
                             await send(.setSuccessMessage(
                                 String(localized: "archive.category.remove.success"))

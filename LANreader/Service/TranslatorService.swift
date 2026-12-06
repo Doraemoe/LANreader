@@ -18,7 +18,10 @@ actor TranslatorService {
         self.snakeCaseEncoder.keyEncodingStrategy = .convertToSnakeCase
     }
 
-    func translatePage(original: URL, settings: TranslationSettings) -> DataStreamRequest? {
+    func translatePage(
+        original: URL,
+        settings: TranslationSettings
+    ) -> AsyncThrowingStream<TranslationStatus, Error>? {
         let urlString = settings.url.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !urlString.isEmpty,
@@ -43,7 +46,8 @@ actor TranslatorService {
             request.httpBody = try multipartFormData.encode()
             request.setValue(multipartFormData.contentType, forHTTPHeaderField: "Content-Type")
 
-            return session.streamRequest(request).validate()
+            let streamRequest = session.streamRequest(request).validate()
+            return TranslationStreamHandler().processStreamResponse(streamRequest)
         } catch {
             Self.logger.error("Failed to create multipart request: \(error)")
             return nil

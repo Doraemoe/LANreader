@@ -231,7 +231,7 @@ private extension ReaderChapterFeature {
                 id: target.sourceArchiveId,
                 page: target.sourcePageNumber,
                 title: title
-            ).value
+            )
             guard response.success == 1 else {
                 await send(.saveFailed(target: target, title: draft, isEditing: isEditing))
                 return
@@ -266,7 +266,7 @@ private extension ReaderChapterFeature {
             let response = try await service.deleteArchiveChapter(
                 id: target.sourceArchiveId,
                 page: target.sourcePageNumber
-            ).value
+            )
             guard response.success == 1 else {
                 await send(.deleteFailed(target: target, title: title))
                 return

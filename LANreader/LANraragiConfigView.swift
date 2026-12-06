@@ -1,5 +1,4 @@
 //  Created 23/8/20.
-import Alamofire
 import ComposableArchitecture
 import SwiftUI
 import Logging
@@ -45,14 +44,6 @@ import Logging
     @Dependency(\.lanraragiService) var lanraragiService
     @Dependency(\.dismiss) var dismiss
 
-    // App Transport Security rejects plain HTTP to anything it does not consider local, which
-    // includes the 100.64.0.0/10 range Tailscale assigns. Alamofire wraps the URL error once.
-    static func isInsecureConnectionFailure(_ error: Error) -> Bool {
-        let underlying = (error.asAFError?.underlyingError ?? error) as NSError
-        return underlying.domain == NSURLErrorDomain
-            && underlying.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
-    }
-
     public var body: some Reducer<State, Action> {
         BindingReducer()
         Reduce { state, action in
@@ -68,7 +59,7 @@ import Logging
                     await send(.saveComplate)
                 } catch: { error, send in
                     logger.error("failed to verify lanraragi server. \(error)")
-                    if Self.isInsecureConnectionFailure(error) {
+                    if case .insecureConnection = error as? LANraragiError {
                         await send(.showInsecureConnectionAlert)
                     } else {
                         await send(.setErrorMessage(error.localizedDescription))

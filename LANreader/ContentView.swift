@@ -162,7 +162,7 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 return openOrQueueDeepLink(.reader(archive, cached: cached), state: &state)
             case let .queueUrlDownload(url):
                 return .run { send in
-                    let response = try await service.queueUrlDownload(downloadUrl: url.absoluteString).value
+                    let response = try await service.queueUrlDownload(downloadUrl: url.absoluteString)
                     guard var downloadJob = response.toQueuedDownloadJob(lastUpdate: Date()) else {
                         await send(.setErrorMessage(String(localized: "error.download.queue")))
                         return
@@ -222,7 +222,7 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 let archive = if id.isTankoubonArchiveId {
                     try await tankoubonArchiveItem(id: id)
                 } else {
-                    try await service.retrieveArchiveMetadata(id: id).value.toArchiveItem()
+                    try await service.retrieveArchiveMetadata(id: id).toArchiveItem()
                 }
                 await send(.deepLinkArchiveLoaded(archive, cached: false))
             } catch {
@@ -233,7 +233,7 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
     }
 
     private func tankoubonArchiveItem(id: String) async throws -> ArchiveItem {
-        let tankoubon = try await service.retrieveFullTankoubon(id: id).value.result
+        let tankoubon = try await service.retrieveFullTankoubon(id: id).result
         return ArchiveItem(
             id: tankoubon.id,
             name: tankoubon.name ?? "",
