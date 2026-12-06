@@ -43,6 +43,12 @@ func configureTestServer(
         HTTPStubsResponse(data: body, statusCode: 200, headers: ["Content-Type": "application/json"])
     }
     let service = LANraragiService.shared
-    _ = try await service.verifyClient(url: TestServer.url, apiKey: TestServer.apiKey)
+    let serverInfo = try await service.verifyClient(
+        connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
+    )
+    UserDefaults.standard.set(
+        serverInfo.supportsServerProgress(apiKey: TestServer.apiKey),
+        forKey: SettingsKey.serverProgress
+    )
     return service
 }

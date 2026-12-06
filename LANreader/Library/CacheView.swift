@@ -162,7 +162,7 @@ import ComposableArchitecture
             while !inProgress.isEmpty {
                 let activeIDs = await service.activeCacheDownloadIDs()
                 for (id, progress) in inProgress {
-                    let cacheFolder = LANraragiService.cachePath!
+                    let cacheFolder = PageStorage.cachePath!
                         .appendingPathComponent(id, conformingTo: .folder)
                     let downloadedPages = imageService.storedPageNumbers(
                         folderUrl: cacheFolder, totalPages: progress.total

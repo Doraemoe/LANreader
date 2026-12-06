@@ -5,18 +5,28 @@ import SwiftUI
     @ObservableState
     public struct State: Equatable {
         @Shared(.appStorage(SettingsKey.translationEnabled)) var translationEnabled = false
-        @Shared(.appStorage(SettingsKey.translationUrl)) var translationUrl = ""
-        @Shared(.appStorage(SettingsKey.translationService)) var translationService: TranslatorModel = .none
-        @Shared(.appStorage(SettingsKey.translationTarget)) var translationLanguage: TargetLang = .CHS
-        @Shared(.appStorage(SettingsKey.translationUnclipRatio)) var unclipRatio = 2.3
-        @Shared(.appStorage(SettingsKey.translationBoxThreshold)) var boxThreshold = 0.7
-        @Shared(.appStorage(SettingsKey.translationMaskDilationOffset)) var maskDilationOffset = 30
+        @Shared(.appStorage(SettingsKey.translationUrl))
+        var translationUrl = TranslationSettings.default.url
+        @Shared(.appStorage(SettingsKey.translationService))
+        var translationService: TranslatorModel = TranslationSettings.default.service
+        @Shared(.appStorage(SettingsKey.translationTarget))
+        var translationLanguage: TargetLang = TranslationSettings.default.targetLang
+        @Shared(.appStorage(SettingsKey.translationUnclipRatio))
+        var unclipRatio = TranslationSettings.default.unclipRatio
+        @Shared(.appStorage(SettingsKey.translationBoxThreshold))
+        var boxThreshold = TranslationSettings.default.boxThreshold
+        @Shared(.appStorage(SettingsKey.translationMaskDilationOffset))
+        var maskDilationOffset = TranslationSettings.default.maskDilationOffset
         @Shared(.appStorage(SettingsKey.translationDetectionResolution))
-        var detectionResolution: DetectionResolution = .res1536
-        @Shared(.appStorage(SettingsKey.translationTextDetector)) var textDetector: TextDetector = .default
-        @Shared(.appStorage(SettingsKey.translationRenderTextDirection)) var renderTextDirection: TextDirection = .auto
-        @Shared(.appStorage(SettingsKey.translationInpaintingSize)) var inpaintingSize: InpainterSize = .size2048
-        @Shared(.appStorage(SettingsKey.translationInpainter)) var inpainter: Inpainter = .lama_large
+        var detectionResolution: DetectionResolution = TranslationSettings.default.detectionResolution
+        @Shared(.appStorage(SettingsKey.translationTextDetector))
+        var textDetector: TextDetector = TranslationSettings.default.textDetector
+        @Shared(.appStorage(SettingsKey.translationRenderTextDirection))
+        var renderTextDirection: TextDirection = TranslationSettings.default.renderTextDirection
+        @Shared(.appStorage(SettingsKey.translationInpaintingSize))
+        var inpaintingSize: InpainterSize = TranslationSettings.default.inpaintingSize
+        @Shared(.appStorage(SettingsKey.translationInpainter))
+        var inpainter: Inpainter = TranslationSettings.default.inpainter
     }
     public enum Action: BindableAction {
         case binding(BindingAction<State>)

@@ -8,17 +8,20 @@ import os
 @testable import LANreader
 
 final class CacheDownloadTests: LANreaderTestCase {
-    override func setUp() async throws {
-        try await super.setUp()
-        UserDefaults.standard.set("https://localhost", forKey: SettingsKey.lanraragiUrl)
-        UserDefaults.standard.set("apiKey", forKey: SettingsKey.lanraragiApiKey)
+    private let testConnection = ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
+
+    private static func makeService() -> LANraragiService {
+        LANraragiService(
+            connection: ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey),
+            backgroundSessionConfiguration: .ephemeral
+        )
     }
 
     @MainActor
     // swiftlint:disable:next function_body_length
     func testCacheRetryAfterOfflineStartupUsesModernAPIWithoutRefreshingServerInfo() async throws {
         let id = "cacheOfflineStartup-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let good = cacheTestImageData()
@@ -48,8 +51,8 @@ final class CacheDownloadTests: LANreaderTestCase {
                 return HTTPStubsResponse(data: Data(), statusCode: 404, headers: nil)
             }
         }
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
-        await service.checkServerVersionAtStartup()
+        let service = Self.makeService()
+        await service.checkServerVersion(connection: testConnection)
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
@@ -79,7 +82,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     @MainActor
     func testCacheRetryActionRecoversMissingPageAndCompletesArchive() async throws {
         let id = "cacheFeatureRetry-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let good = cacheTestImageData()
@@ -102,7 +105,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let service = Self.makeService()
         let clock = TestClock()
         let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
@@ -137,7 +140,7 @@ final class CacheDownloadTests: LANreaderTestCase {
             HTTPStubsResponse(error: URLError(.notConnectedToInternet))
         }
         let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
-            $0.lanraragiService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            $0.lanraragiService = Self.makeService()
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off
@@ -153,7 +156,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     @MainActor
     func testRelaunchRecognizesIncompleteCacheWithoutActiveDownloads() async throws {
         let id = "cacheRelaunch-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try cacheTestImageData().write(to: folder.appendingPathComponent("1.jpg"))
@@ -162,7 +165,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         try database.saveCache(&cache)
         let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
-            $0.lanraragiService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            $0.lanraragiService = Self.makeService()
             $0.continuousClock = TestClock()
         }
         store.timeout = .seconds(5)
@@ -177,7 +180,7 @@ final class CacheDownloadTests: LANreaderTestCase {
 
     func testTankoubonCachingUsesGlobalPageNumbersForUnderlyingArchives() async throws {
         let id = "TANK_cacheTest-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         let good = cacheTestImageData()
         stub(condition: isHost("localhost") && pathStartsWith("/cache-tank/")) { @Sendable request in
@@ -186,7 +189,7 @@ final class CacheDownloadTests: LANreaderTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Page-Number"), expected)
             return HTTPStubsResponse(data: good, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
         }
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let service = Self.makeService()
         try await service.cachePages(archiveId: id, pages: [
             ReaderExtractedPage(archiveId: "a", path: "/cache-tank/a", archivePageNumber: 1),
             ReaderExtractedPage(archiveId: "b", path: "/cache-tank/b", archivePageNumber: 1)
@@ -207,7 +210,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         let folder = try XCTUnwrap(state.folder)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = Store(initialState: state) { PageFeature() } withDependencies: {
-            $0.lanraragiService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            $0.lanraragiService = Self.makeService()
         }
         let cell = UIPageCell(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         cell.configure(with: store, fitPageWidth: false, showsStamps: false,
@@ -237,7 +240,7 @@ final class CacheDownloadTests: LANreaderTestCase {
                                       pageId: "/cache-invalid-reader-page", pageNumber: 1)
         defer { if let folder = state.folder { try? FileManager.default.removeItem(at: folder) } }
         let store = TestStore(initialState: state) { PageFeature() } withDependencies: {
-            $0.lanraragiService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            $0.lanraragiService = Self.makeService()
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off
@@ -267,7 +270,7 @@ final class CacheDownloadTests: LANreaderTestCase {
             var thumbnail = ArchiveThumbnail(id: id, thumbnail: cover, lastUpdate: Date())
             try database.saveArchiveThumbnail(&thumbnail)
             let state = GridFeature.State(archive: Shared(value: cache.toArchiveItem()), cached: true)
-            let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+            let service = Self.makeService()
             let gridStore = Store(initialState: state) { GridFeature() } withDependencies: {
                 $0.appDatabase = database
                 $0.lanraragiService = service
@@ -317,7 +320,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     @MainActor
     func testReaderCacheActionDownloadsSplitSourcePageOnce() async throws {
         let id = "cacheReader-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         let good = cacheTestImageData()
         let requests = OSAllocatedUnfairLock(initialState: [Int]())
@@ -336,7 +339,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         let database = try AppDatabase(DatabaseQueue())
         var thumbnail = ArchiveThumbnail(id: id, thumbnail: good, lastUpdate: Date())
         try database.saveArchiveThumbnail(&thumbnail)
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let service = Self.makeService()
         let store = TestStore(initialState: state) { ArchiveReaderFeature() } withDependencies: {
             $0.appDatabase = database
             $0.lanraragiService = service
@@ -356,9 +359,9 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testBackgroundCacheRejectsErrorResponsesAndInvalidImages() async throws {
-        let cacheService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let cacheService = Self.makeService()
         let id = "cacheReject-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         let responses = [(401, Data("Unauthorized".utf8)), (404, cacheTestImageData()),
                          (200, Data("<html>Error</html>".utf8))]
@@ -379,9 +382,9 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testCacheRetryKeepsValidPagesAndDoesNotDuplicateActiveRequests() async throws {
-        let cacheService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let cacheService = Self.makeService()
         let id = "cacheRetry-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let good = cacheTestImageData()
@@ -411,9 +414,9 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testCachingAgainAfterRemovalStoresPages() async throws {
-        let cacheService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let cacheService = Self.makeService()
         let id = "cacheRecache-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         stubSlowCachePages(pathPrefix: "/cache-recache/")
         let pages = cacheTestPages(id: id, pathPrefix: "/cache-recache/")
@@ -430,13 +433,13 @@ final class CacheDownloadTests: LANreaderTestCase {
     @MainActor
     func testRemovingCacheFromListCancelsInFlightDownloads() async throws {
         let id = "cacheFeatureRemove-" + UUID().uuidString
-        let folder = LANraragiService.cachePath!.appendingPathComponent(id)
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
         defer { try? FileManager.default.removeItem(at: folder) }
         stubSlowCachePages(pathPrefix: "/cache-feature-remove/", requestTime: 1.5)
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
-        let service = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let service = Self.makeService()
         try await service.cachePages(archiveId: id, pages: cacheTestPages(id: id, pathPrefix: "/cache-feature-remove/"))
         var initialState = CacheFeature.State()
         initialState.downloading[id] = PageProgress(current: 0, total: 3)
@@ -458,7 +461,7 @@ final class CacheDownloadTests: LANreaderTestCase {
     }
 
     func testBackgroundCacheTransportFailureLeavesNoPageOrActiveDownload() async throws {
-        let cacheService = LANraragiService(backgroundSessionConfiguration: .ephemeral)
+        let cacheService = Self.makeService()
         let id = "cacheTransport-" + UUID().uuidString
         stub(condition: isHost("localhost") && isPath("/cache-transport")) { @Sendable _ in
             HTTPStubsResponse(error: URLError(.notConnectedToInternet))
@@ -468,7 +471,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         ])
         try await waitForCacheDownloads(cacheService, archiveId: id)
         XCTAssertNil(ImageService.shared.storedImagePath(
-            folderUrl: LANraragiService.cachePath?.appendingPathComponent(id), pageNumber: "1"
+            folderUrl: PageStorage.cachePath?.appendingPathComponent(id), pageNumber: "1"
         ))
     }
 
