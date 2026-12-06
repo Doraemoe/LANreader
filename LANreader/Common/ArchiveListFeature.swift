@@ -329,7 +329,7 @@ private extension ArchiveListFeature {
 
     func handleLoadCategory() -> EffectOf<Self> {
         .run { send in
-            let categories = try await service.retrieveCategories().value
+            let categories = try await service.retrieveCategories()
             let items = categories.map { $0.toCategoryItem() }
                 .sorted { $0.pinned == "1" && $1.pinned != "1" }
             await send(.populateCategory(items))
@@ -406,7 +406,7 @@ extension ArchiveListFeature {
         guard Date().timeIntervalSince1970 - state.lastTagRefresh > 86400 else { return .none }
         return .run(priority: .utility) { send in
             do {
-                let response = try await service.databaseStats().value
+                let response = try await service.databaseStats()
                 let usesServerExcludedNamespaces = await service.useNewAPI
                 let filtered = usesServerExcludedNamespaces
                     ? response
@@ -438,7 +438,7 @@ extension ArchiveListFeature {
                     let response = try await service.randomArchives(
                         category: searchFilter.category,
                         filter: searchFilter.filter
-                    ).value
+                    )
                     let archives = response.data.map { $0.toArchiveItem() }
                     await send(.populateArchives(archives, 100, false))
                 } else {

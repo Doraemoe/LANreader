@@ -72,11 +72,11 @@ actor LANraragiService {
     private func fetchServerInfo(connection: ServerConnection) async throws -> VerificationResult {
         let (interceptor, session) = makeSession(apiKey: connection.apiKey)
         let cacher = ResponseCacher(behavior: .doNotCache)
-        let serverInfo = try await session.request("\(connection.url)/api/info")
+        let task = session.request("\(connection.url)/api/info")
             .cacheResponse(using: cacher)
             .validate(statusCode: 200...200)
             .serializingDecodable(ServerInfo.self, decoder: self.snakeCaseEncoder)
-            .value
+        let serverInfo = try await perform(task)
 
         return VerificationResult(interceptor: interceptor, session: session, serverInfo: serverInfo)
     }
@@ -171,12 +171,6 @@ actor LANraragiService {
         )
     }
 
-    /// Whether a request failed because Low Data Mode blocked it.
-    static func isBlockedByLowDataMode(_ error: any Error) -> Bool {
-        let urlError = (error as? AFError)?.underlyingError as? URLError ?? error as? URLError
-        return urlError?.networkUnavailableReason == .constrained
-    }
-
     func retrieveTankoubonThumbnail(id: String) async throws -> Data? {
         let query = ["no_fallback": "true"]
         return try await fetchThumbnail(path: "/api/tankoubons/\(id)/thumbnail", query: query)
@@ -209,38 +203,43 @@ actor LANraragiService {
         }
 
         guard let statusCode = response.response?.statusCode else {
-            throw response.error ?? URLError(.badServerResponse)
+            throw Self.mapError(response.error ?? URLError(.badServerResponse))
         }
 
         switch statusCode {
         case 200:
             // A download that was cancelled or cut off keeps its 200 status and the bytes received so
             // far, so the result's error is what tells it apart from a complete image.
-            return try response.result.get()
+            do {
+                return try response.result.get()
+            } catch {
+                throw Self.mapError(error)
+            }
         case 202:
             return nil
         default:
-            throw response.error
-                ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+            throw Self.mapError(
+                response.error
+                    ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+            )
         }
     }
 
-    func queuePageThumbnails(id: String) async -> DataTask<PageThumbnailQueueResponse> {
-        return session.request("\(url)/api/archives/\(id)/files/thumbnails", method: .post)
-            .validate(statusCode: [200, 202])
-            .serializingDecodable(PageThumbnailQueueResponse.self)
+    func queuePageThumbnails(id: String) async throws -> PageThumbnailQueueResponse {
+        try await decodable(
+            session.request("\(url)/api/archives/\(id)/files/thumbnails", method: .post),
+            statusCode: [200, 202]
+        )
     }
 
-    func updateArchiveThumbnail(id: String, page: Int) -> DataTask<String> {
-        let query = ["page": page]
-        return session.request(
+    @discardableResult
+    func updateArchiveThumbnail(id: String, page: Int) async throws -> String {
+        try await string(session.request(
             "\(url)/api/archives/\(id)/thumbnail",
             method: .put,
-            parameters: query,
+            parameters: ["page": page],
             encoding: URLEncoding.queryString
-        )
-            .validate(statusCode: 200...200)
-            .serializingString()
+        ))
     }
 
     func searchArchive(category: String? = nil,
@@ -269,18 +268,25 @@ actor LANraragiService {
             .response
 
         guard let statusCode = response.response?.statusCode else {
-            throw response.error ?? URLError(.badServerResponse)
+            throw Self.mapError(response.error ?? URLError(.badServerResponse))
         }
 
         switch statusCode {
         case 200:
-            let data = try response.result.get()
+            let data: Data
+            do {
+                data = try response.result.get()
+            } catch {
+                throw Self.mapError(error)
+            }
             return try JSONDecoder().decode(ArchiveSearchResponse.self, from: data)
         case 204:
             throw LANraragiError.searchEngineInitializing
         default:
-            throw response.error
-                ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+            throw Self.mapError(
+                response.error
+                    ?? AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: statusCode))
+            )
         }
     }
 
@@ -288,33 +294,20 @@ actor LANraragiService {
         category: String? = nil,
         filter: String? = nil,
         groupByTanks: Bool? = nil
-    ) async -> DataTask<ArchiveRandomResponse> {
-        var query = [String: String]()
-        query["count"] = "100"
-        if let category = category {
-            query["category"] = category
-        }
-        if let filter = filter {
-            query["filter"] = filter
-        }
-        if let groupByTanks {
-            query["groupby_tanks"] = String(groupByTanks)
-        }
-        return session.request("\(url)/api/search/random", method: .get, parameters: query)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(ArchiveRandomResponse.self)
+    ) async throws -> ArchiveRandomResponse {
+        var query = ["count": "100"]
+        if let category { query["category"] = category }
+        if let filter { query["filter"] = filter }
+        if let groupByTanks { query["groupby_tanks"] = String(groupByTanks) }
+        return try await decodable(session.request("\(url)/api/search/random", method: .get, parameters: query))
     }
 
-    func retrieveArchiveMetadata(id: String) async -> DataTask<ArchiveIndexResponse> {
-        session.request("\(url)/api/archives/\(id)/metadata")
-            .validate(statusCode: 200...200)
-            .serializingDecodable(ArchiveIndexResponse.self)
+    func retrieveArchiveMetadata(id: String) async throws -> ArchiveIndexResponse {
+        try await decodable(session.request("\(url)/api/archives/\(id)/metadata"))
     }
 
-    func retrieveFullTankoubon(id: String, page: Int = -1) async -> DataTask<TankoubonFullResponse> {
-        session.request("\(url)/api/tankoubons/\(id)/full", parameters: ["page": page])
-            .validate(statusCode: 200...200)
-            .serializingDecodable(TankoubonFullResponse.self)
+    func retrieveFullTankoubon(id: String, page: Int = -1) async throws -> TankoubonFullResponse {
+        try await decodable(session.request("\(url)/api/tankoubons/\(id)/full", parameters: ["page": page]))
     }
 
     func updateTankoubon(
@@ -324,120 +317,88 @@ actor LANraragiService {
         summary: String? = nil,
         tags: String? = nil,
         appendTags: Bool? = nil
-    ) async -> DataTask<GenericSuccessResponse> {
-        let metadata: TankoubonMetadataUpdateRequest?
-        if name != nil || summary != nil || tags != nil || appendTags != nil {
-            metadata = TankoubonMetadataUpdateRequest(
-                name: name,
-                summary: summary,
-                tags: tags,
-                appendTags: appendTags
-            )
-        } else {
-            metadata = nil
-        }
-
+    ) async throws -> GenericSuccessResponse {
+        let metadata: TankoubonMetadataUpdateRequest? =
+            (name != nil || summary != nil || tags != nil || appendTags != nil)
+            ? TankoubonMetadataUpdateRequest(name: name, summary: summary, tags: tags, appendTags: appendTags)
+            : nil
         let request = TankoubonUpdateRequest(archives: archives, metadata: metadata)
-        return session.request(
+        return try await decodable(session.request(
             "\(url)/api/tankoubons/\(id)",
             method: .put,
             parameters: request,
             encoder: JSONParameterEncoder.default
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(GenericSuccessResponse.self)
+        ))
     }
 
-    func createTankoubon(name: String) async -> DataTask<TankoubonCreateResponse> {
-        session.request(
+    func createTankoubon(name: String) async throws -> TankoubonCreateResponse {
+        try await decodable(session.request(
             "\(url)/api/tankoubons",
             method: .put,
             parameters: ["name": name],
             encoding: URLEncoding(destination: .httpBody)
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(TankoubonCreateResponse.self)
+        ))
     }
 
-    func deleteTankoubon(id: String) async -> DataTask<GenericSuccessResponse> {
-        session.request("\(url)/api/tankoubons/\(id)", method: .delete)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+    func deleteTankoubon(id: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request("\(url)/api/tankoubons/\(id)", method: .delete))
     }
 
-    func updateTankoubonThumbnail(id: String, page: Int) async -> DataTask<TankoubonThumbnailUpdateResponse> {
-        session.request(
+    func updateTankoubonThumbnail(id: String, page: Int) async throws -> TankoubonThumbnailUpdateResponse {
+        try await decodable(session.request(
             "\(url)/api/tankoubons/\(id)/thumbnail",
             method: .put,
             parameters: ["page": page],
             encoding: URLEncoding(destination: .queryString)
-        )
-            .validate(statusCode: 200...200)
-            .serializingDecodable(TankoubonThumbnailUpdateResponse.self)
+        ))
     }
 
-    func updateTankoubonReadProgress(id: String, progress: Int) async -> DataTask<TankoubonProgressResponse> {
-        session.request("\(url)/api/tankoubons/\(id)/progress/\(progress)", method: .put)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(TankoubonProgressResponse.self)
+    func updateTankoubonReadProgress(id: String, progress: Int) async throws -> TankoubonProgressResponse {
+        try await decodable(session.request("\(url)/api/tankoubons/\(id)/progress/\(progress)", method: .put))
     }
 
-    func retrieveCategories() async -> DataTask<[ArchiveCategoriesResponse]> {
-        session.request("\(url)/api/categories")
+    func retrieveCategories() async throws -> [ArchiveCategoriesResponse] {
+        let task = session.request("\(url)/api/categories")
             .validate()
             .serializingDecodable([ArchiveCategoriesResponse].self)
+        return try await perform(task)
     }
 
-    func addArchiveToCategory(categoryId: String, archiveId: String) async -> DataTask<GenericSuccessResponse> {
-        session.request("\(url)/api/categories/\(categoryId)/\(archiveId)", method: .put)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+    func addArchiveToCategory(categoryId: String, archiveId: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request("\(url)/api/categories/\(categoryId)/\(archiveId)", method: .put))
     }
 
-    func removeArchiveFromCategory(categoryId: String, archiveId: String) async -> DataTask<GenericSuccessResponse> {
-        session.request("\(url)/api/categories/\(categoryId)/\(archiveId)", method: .delete)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+    func removeArchiveFromCategory(categoryId: String, archiveId: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request("\(url)/api/categories/\(categoryId)/\(archiveId)", method: .delete))
     }
 
-    func extractArchive(id: String) async -> DataTask<ArchiveExtractResponse> {
-        if useNewAPI {
-            return session.request("\(url)/api/archives/\(id)/files", method: .get)
-                .validate()
-                .serializingDecodable(ArchiveExtractResponse.self)
-        } else {
-            return session.request("\(url)/api/archives/\(id)/extract", method: .post)
-                .validate()
-                .serializingDecodable(ArchiveExtractResponse.self)
-        }
+    func extractArchive(id: String) async throws -> ArchiveExtractResponse {
+        let request = useNewAPI
+            ? session.request("\(url)/api/archives/\(id)/files", method: .get)
+            : session.request("\(url)/api/archives/\(id)/extract", method: .post)
+        return try await perform(request.validate().serializingDecodable(ArchiveExtractResponse.self))
     }
 
-    func retrieveStamps(id: String, page: Int) async -> DataTask<ArchiveStampsResponse> {
-        session.request("\(url)/api/archives/\(id)/stamps/\(page)", method: .get)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(ArchiveStampsResponse.self)
+    func retrieveStamps(id: String, page: Int) async throws -> ArchiveStampsResponse {
+        try await decodable(session.request("\(url)/api/archives/\(id)/stamps/\(page)", method: .get))
     }
 
-    func addArchiveChapter(id: String, page: Int, title: String) async -> DataTask<GenericSuccessResponse> {
-        session.request(
+    func addArchiveChapter(id: String, page: Int, title: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request(
             "\(url)/api/archives/\(id)/toc",
             method: .put,
             parameters: ["page": page, "title": title],
             encoding: URLEncoding(destination: .queryString)
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(GenericSuccessResponse.self)
+        ))
     }
 
-    func deleteArchiveChapter(id: String, page: Int) async -> DataTask<GenericSuccessResponse> {
-        session.request(
+    func deleteArchiveChapter(id: String, page: Int) async throws -> GenericSuccessResponse {
+        try await decodable(session.request(
             "\(url)/api/archives/\(id)/toc",
             method: .delete,
             parameters: ["page": page],
             encoding: URLEncoding(destination: .queryString)
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(GenericSuccessResponse.self)
+        ))
     }
 
     func addStamp(
@@ -445,35 +406,26 @@ actor LANraragiService {
         page: Int,
         content: String,
         position: String
-    ) async -> DataTask<AddStampResponse> {
-        session.request(
+    ) async throws -> AddStampResponse {
+        try await decodable(session.request(
             "\(url)/api/archives/\(id)/stamps/\(page)",
             method: .put,
-            parameters: [
-                "content": content,
-                "position": position
-            ],
+            parameters: ["content": content, "position": position],
             encoding: URLEncoding(destination: .queryString)
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(AddStampResponse.self)
+        ))
     }
 
-    func updateStamp(id: String, content: String) async -> DataTask<GenericSuccessResponse> {
-        session.request(
+    func updateStamp(id: String, content: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request(
             "\(url)/api/stamps/\(id)",
             method: .put,
             parameters: ["content": content],
             encoding: URLEncoding(destination: .queryString)
-        )
-        .validate(statusCode: 200...200)
-        .serializingDecodable(GenericSuccessResponse.self)
+        ))
     }
 
-    func deleteStamp(id: String) async -> DataTask<GenericSuccessResponse> {
-        session.request("\(url)/api/stamps/\(id)", method: .delete)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
+    func deleteStamp(id: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request("\(url)/api/stamps/\(id)", method: .delete))
     }
 
     private func resolveArchivePageURL(page: String) -> URL {
@@ -481,77 +433,61 @@ actor LANraragiService {
         return URL(string: page, relativeTo: baseURL)!.absoluteURL
     }
 
-    func fetchArchivePage(page: String) -> DownloadRequest {
+    func fetchArchivePage(page: String) -> AsyncThrowingStream<PageDownloadEvent, Error> {
         let request = URLRequest(url: resolveArchivePageURL(page: page))
-        return session.download(request).validate()
+        let downloadRequest = session.download(request).validate()
+        return Self.makeDownloadStream(downloadRequest)
     }
 
-    func clearNewFlag(id: String) -> DataTask<String> {
-        session.request("\(url)/api/archives/\(id)/isnew", method: .delete)
-            .validate(statusCode: 200...200)
-            .serializingString()
+    @discardableResult
+    func clearNewFlag(id: String) async throws -> String {
+        try await string(session.request("\(url)/api/archives/\(id)/isnew", method: .delete))
     }
 
-    func updateArchive(archive: ArchiveItem) async -> DataTask<String> {
-        var query = [String: String]()
-        query["title"] = archive.name
-        query["tags"] = archive.tags
-
-        return session.request(
+    @discardableResult
+    func updateArchive(archive: ArchiveItem) async throws -> String {
+        try await string(session.request(
             "\(url)/api/archives/\(archive.id)/metadata",
             method: .put,
-            parameters: query,
+            parameters: ["title": archive.name, "tags": archive.tags],
             encoding: URLEncoding.queryString
-        )
-        .validate(statusCode: 200...200)
-        .serializingString()
+        ))
     }
 
-    func updateArchiveReadProgress(id: String, progress: Int) async -> DataTask<String> {
-        session.request("\(url)/api/archives/\(id)/progress/\(progress)", method: .put)
-            .validate(statusCode: 200...200)
-            .serializingString()
+    @discardableResult
+    func updateArchiveReadProgress(id: String, progress: Int) async throws -> String {
+        try await string(session.request("\(url)/api/archives/\(id)/progress/\(progress)", method: .put))
     }
 
-    func deleteArchive(id: String) async -> DataTask<GenericSuccessResponse> {
-        session.request("\(url)/api/archives/\(id)", method: .delete)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(GenericSuccessResponse.self)
-
+    func deleteArchive(id: String) async throws -> GenericSuccessResponse {
+        try await decodable(session.request("\(url)/api/archives/\(id)", method: .delete))
     }
 
-    func queueUrlDownload(downloadUrl: String) async -> DataTask<QueueUrlDownloadResponse> {
-        let query = ["url": downloadUrl]
-        return session.request("\(url)/api/download_url",
-                               method: .post,
-                               parameters: query,
-                               encoding: URLEncoding.queryString)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(QueueUrlDownloadResponse.self)
+    func queueUrlDownload(downloadUrl: String) async throws -> QueueUrlDownloadResponse {
+        try await decodable(session.request(
+            "\(url)/api/download_url",
+            method: .post,
+            parameters: ["url": downloadUrl],
+            encoding: URLEncoding.queryString
+        ))
     }
 
-    func checkJobStatus(id: Int) async -> DataTask<JobStatus> {
-        session.request("\(url)/api/minion/\(id)/detail", method: .get)
-                .validate(statusCode: 200...200)
-                .serializingDecodable(JobStatus.self)
+    func checkJobStatus(id: Int) async throws -> JobStatus {
+        try await decodable(session.request("\(url)/api/minion/\(id)/detail", method: .get))
     }
 
-    func checkBasicJobStatus(id: Int) async -> DataTask<BasicJobStatus> {
-        session.request("\(url)/api/minion/\(id)", method: .get)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(BasicJobStatus.self)
+    func checkBasicJobStatus(id: Int) async throws -> BasicJobStatus {
+        try await decodable(session.request("\(url)/api/minion/\(id)", method: .get))
     }
 
-    func databaseStats() async -> DataTask<[StatsResponse]> {
+    func databaseStats() async throws -> [StatsResponse] {
         let parameters: [String: String] = useNewAPI ? ["hide_excluded_namespaces": "true"] : [:]
-        return session.request(
+        return try await decodable(session.request(
             "\(url)/api/database/stats",
             method: .get,
             parameters: parameters,
             encoding: URLEncoding.queryString
-        )
-            .validate(statusCode: 200...200)
-            .serializingDecodable([StatsResponse].self)
+        ))
     }
 
     private func getDomainURL(from urlString: String) -> URL? {
@@ -568,11 +504,83 @@ actor LANraragiService {
     }
 }
 
+private extension LANraragiService {
+    func decodable<T: Decodable & Sendable>(
+        _ request: DataRequest,
+        statusCode: [Int] = [200]
+    ) async throws -> T {
+        try await perform(request.validate(statusCode: statusCode).serializingDecodable(T.self))
+    }
+
+    func string(_ request: DataRequest) async throws -> String {
+        try await perform(request.validate(statusCode: 200...200).serializingString())
+    }
+
+    func perform<T: Sendable>(_ task: DataTask<T>) async throws -> T {
+        do {
+            return try await task.value
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+
+    nonisolated static func mapError(_ error: any Error) -> any Error {
+        if error is CancellationError || error is LANraragiError {
+            return error
+        }
+        if let afError = error.asAFError, afError.isExplicitlyCancelledError {
+            return CancellationError()
+        }
+        let underlying = error.asAFError?.underlyingError ?? error
+        let nsError = underlying as NSError
+        if nsError.domain == NSURLErrorDomain {
+            if nsError.code == NSURLErrorCancelled {
+                return CancellationError()
+            }
+            if nsError.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+                return LANraragiError.insecureConnection
+            }
+        }
+        if let urlError = underlying as? URLError, urlError.networkUnavailableReason == .constrained {
+            return LANraragiError.blockedByLowDataMode
+        }
+        if let statusCode = error.asAFError?.responseCode {
+            return LANraragiError.httpStatus(statusCode, message: error.localizedDescription)
+        }
+        return LANraragiError.requestFailed(error.localizedDescription)
+    }
+
+    nonisolated static func makeDownloadStream(
+        _ downloadRequest: DownloadRequest
+    ) -> AsyncThrowingStream<PageDownloadEvent, Error> {
+        AsyncThrowingStream { continuation in
+            downloadRequest.downloadProgress { progress in
+                continuation.yield(.progress(progress.fractionCompleted))
+            }
+
+            let downloadTask = Task {
+                do {
+                    let fileURL = try await downloadRequest.serializingDownloadedFileURL().value
+                    continuation.yield(.completed(fileURL))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: mapError(error))
+                }
+            }
+
+            continuation.onTermination = { termination in
+                if case .cancelled = termination {
+                    downloadTask.cancel()
+                    downloadRequest.cancel()
+                }
+            }
+        }
+    }
+}
+
 extension LANraragiService {
-    func retrieveStampedPages(id: String) async -> DataTask<ArchiveStampedPagesResponse> {
-        session.request("\(url)/api/archives/\(id)/stamps", method: .get)
-            .validate(statusCode: 200...200)
-            .serializingDecodable(ArchiveStampedPagesResponse.self)
+    func retrieveStampedPages(id: String) async throws -> ArchiveStampedPagesResponse {
+        try await decodable(session.request("\(url)/api/archives/\(id)/stamps", method: .get))
     }
 
     func backgroupFetchArchivePage(page: String, archiveId: String, pageNumber: Int) {

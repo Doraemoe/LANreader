@@ -134,7 +134,7 @@ import Logging
                         var shouldContinuePolling = false
                         for job in unfinishedJobs {
                             do {
-                                let response = try await service.checkJobStatus(id: job.id).value
+                                let response = try await service.checkJobStatus(id: job.id)
                                 var downloadJob = response.toDownloadJob(url: job.url)
                                 downloadJob.lastUpdate = now
                                 do {
@@ -195,7 +195,7 @@ import Logging
             let processedUrl = String(url).trimmingCharacters(in: .whitespacesAndNewlines)
             if !processedUrl.isEmpty {
                 do {
-                    let response = try await service.queueUrlDownload(downloadUrl: processedUrl).value
+                    let response = try await service.queueUrlDownload(downloadUrl: processedUrl)
                     if var downloadJob = response.toQueuedDownloadJob(lastUpdate: now) {
                         try? database.saveDownloadJob(&downloadJob)
                         jobs.append(downloadJob)

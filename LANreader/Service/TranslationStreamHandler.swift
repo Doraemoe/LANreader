@@ -11,7 +11,9 @@ enum TranslationStatus: Equatable, Sendable {
 actor TranslationStreamHandler {
     private var buffer = Data()
 
-    func processStreamResponse(_ request: DataStreamRequest) -> AsyncThrowingStream<TranslationStatus, Error> {
+    nonisolated func processStreamResponse(
+        _ request: DataStreamRequest
+    ) -> AsyncThrowingStream<TranslationStatus, Error> {
         AsyncThrowingStream { continuation in
             let processingTask = Task {
                 let requestStream = request.streamTask()
@@ -20,7 +22,7 @@ actor TranslationStreamHandler {
                 for await stream in requestStream {
                     switch stream.event {
                     case .stream(.success(let data)):
-                        let status = self.processChunk(data)
+                        let status = await self.processChunk(data)
                         continuation.yield(status)
 
                         if case .completed = status {
@@ -30,7 +32,7 @@ actor TranslationStreamHandler {
 
                     case .complete(let response):
                         if let error = response.error {
-                            continuation.finish(throwing: error)
+                            continuation.finish(throwing: Self.mapError(error))
                         } else {
                             continuation.finish()
                         }
@@ -48,35 +50,21 @@ actor TranslationStreamHandler {
         }
     }
 
-    nonisolated func handleProgressCode(code: String) -> String {
-        switch code {
-        case "upload":
-            return String(localized: "translation.progress.uploading")
-        case "detection":
-            return String(localized: "translation.progress.detection")
-        case "ocr":
-            return String(localized: "translation.progress.ocr")
-        case "mask-generation":
-            return String(localized: "translation.progress.mask-generation")
-        case "inpainting":
-            return String(localized: "translation.progress.inpainting")
-        case "upscaling":
-            return String(localized: "translation.progress.upscaling")
-        case "translating":
-            return String(localized: "translation.progress.translating")
-        case "rendering":
-            return String(localized: "translation.progress.rendering")
-        case "finished":
-            return String(localized: "translation.progress.finished")
-        case "Processing":
-            return String(localized: "translation.progress.processing")
-        case "textline_merge":
-            return String(localized: "translation.progress.textline_merge")
-        case "error-translating":
-            return String(localized: "translation.progress.error-translating")
-        default:
-            return code
+    private nonisolated static func mapError(_ error: AFError) -> any Error {
+        if error.isExplicitlyCancelledError {
+            return CancellationError()
         }
+        if let underlying = error.underlyingError {
+            if let urlError = underlying as? URLError, urlError.code == .cancelled {
+                return CancellationError()
+            }
+            return underlying
+        }
+        return NSError(
+            domain: "TranslatorService",
+            code: error.responseCode ?? -1,
+            userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]
+        )
     }
 
     private func processChunk(_ value: Data) -> TranslationStatus {
@@ -130,5 +118,38 @@ actor TranslationStreamHandler {
         }
 
         return latestStatus
+    }
+}
+
+extension TranslationStatus {
+    static func localizedProgress(code: String) -> String {
+        switch code {
+        case "upload":
+            return String(localized: "translation.progress.uploading")
+        case "detection":
+            return String(localized: "translation.progress.detection")
+        case "ocr":
+            return String(localized: "translation.progress.ocr")
+        case "mask-generation":
+            return String(localized: "translation.progress.mask-generation")
+        case "inpainting":
+            return String(localized: "translation.progress.inpainting")
+        case "upscaling":
+            return String(localized: "translation.progress.upscaling")
+        case "translating":
+            return String(localized: "translation.progress.translating")
+        case "rendering":
+            return String(localized: "translation.progress.rendering")
+        case "finished":
+            return String(localized: "translation.progress.finished")
+        case "Processing":
+            return String(localized: "translation.progress.processing")
+        case "textline_merge":
+            return String(localized: "translation.progress.textline_merge")
+        case "error-translating":
+            return String(localized: "translation.progress.error-translating")
+        default:
+            return code
+        }
     }
 }

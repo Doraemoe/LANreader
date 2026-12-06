@@ -2,18 +2,35 @@
 
 import Foundation
 
-enum LANraragiError: LocalizedError, Equatable {
+enum LANraragiError: LocalizedError, Equatable, Sendable {
     case searchEngineInitializing
+    case insecureConnection
+    case blockedByLowDataMode
+    case httpStatus(Int, message: String)
+    case requestFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .searchEngineInitializing:
             return String(localized: "error.search.initializing")
+        case .insecureConnection:
+            return String(localized: "lanraragi.config.error.insecure.message")
+        case .blockedByLowDataMode:
+            return URLError(.notConnectedToInternet).localizedDescription
+        case .httpStatus(_, let message):
+            return message
+        case .requestFailed(let message):
+            return message
         }
     }
 }
 
-struct ArchiveIndexResponse: Decodable, Equatable {
+enum PageDownloadEvent: Equatable, Sendable {
+    case progress(Double)
+    case completed(URL)
+}
+
+struct ArchiveIndexResponse: Decodable, Equatable, Sendable {
     let arcid: String
     let `extension`: String
     let isnew: Bool
@@ -50,7 +67,7 @@ struct ArchiveIndexResponse: Decodable, Equatable {
     }
 }
 
-struct ArchiveExtractResponse: Decodable {
+struct ArchiveExtractResponse: Decodable, Sendable {
     let pages: [String]
 }
 
@@ -117,7 +134,7 @@ public struct ArchiveStampPosition: Equatable, Sendable {
     }
 }
 
-struct ArchiveCategoriesResponse: Decodable {
+struct ArchiveCategoriesResponse: Decodable, Sendable {
     let archives: [String]
     let id: String
     // swiftlint:disable identifier_name
@@ -149,24 +166,24 @@ struct ArchiveCategoriesResponse: Decodable {
     }
 }
 
-struct ArchiveSearchResponse: Decodable {
+struct ArchiveSearchResponse: Decodable, Sendable {
     let data: [ArchiveIndexResponse]
     let draw: Int?
     let recordsFiltered: Int
     let recordsTotal: Int
 }
 
-struct ArchiveRandomResponse: Decodable {
+struct ArchiveRandomResponse: Decodable, Sendable {
     let data: [ArchiveIndexResponse]
 }
 
-struct TankoubonFullResponse: Decodable, Equatable {
+struct TankoubonFullResponse: Decodable, Equatable, Sendable {
     let result: TankoubonFullMetadataResponse
     let total: Int
     let filtered: Int
 }
 
-struct TankoubonFullMetadataResponse: Decodable, Equatable {
+struct TankoubonFullMetadataResponse: Decodable, Equatable, Sendable {
     let id: String
     let name: String?
     let summary: String?
@@ -186,7 +203,7 @@ struct TankoubonFullMetadataResponse: Decodable, Equatable {
     }
 }
 
-struct TankoubonThumbnailUpdateResponse: Decodable, Equatable {
+struct TankoubonThumbnailUpdateResponse: Decodable, Equatable, Sendable {
     let operation: String
     let success: Int
     let newThumbnail: String?
@@ -198,7 +215,7 @@ struct TankoubonThumbnailUpdateResponse: Decodable, Equatable {
     }
 }
 
-struct TankoubonProgressResponse: Decodable, Equatable {
+struct TankoubonProgressResponse: Decodable, Equatable, Sendable {
     let id: String
     let operation: String
     let page: Int
@@ -214,12 +231,12 @@ struct TankoubonProgressResponse: Decodable, Equatable {
     }
 }
 
-struct TankoubonUpdateRequest: Encodable {
+struct TankoubonUpdateRequest: Encodable, Sendable {
     let archives: [String]?
     let metadata: TankoubonMetadataUpdateRequest?
 }
 
-struct TankoubonCreateResponse: Decodable, Equatable {
+struct TankoubonCreateResponse: Decodable, Equatable, Sendable {
     let operation: String?
     let tankoubonId: String?
     let success: Int
@@ -231,7 +248,7 @@ struct TankoubonCreateResponse: Decodable, Equatable {
     }
 }
 
-struct TankoubonMetadataUpdateRequest: Encodable {
+struct TankoubonMetadataUpdateRequest: Encodable, Sendable {
     let name: String?
     let summary: String?
     let tags: String?
@@ -245,7 +262,7 @@ struct TankoubonMetadataUpdateRequest: Encodable {
     }
 }
 
-struct StatsResponse: Decodable {
+struct StatsResponse: Decodable, Sendable {
     let namespace: String
     let text: String
     let weight: String
@@ -264,11 +281,11 @@ struct StatsResponse: Decodable {
     }
 }
 
-struct GenericSuccessResponse: Decodable {
+struct GenericSuccessResponse: Decodable, Sendable {
     let success: Int
 }
 
-struct QueueUrlDownloadResponse: Decodable {
+struct QueueUrlDownloadResponse: Decodable, Sendable {
     let job: Int
     let operation: String
     let success: Int
@@ -352,7 +369,7 @@ public struct BasicJobStatus: Decodable, Equatable, Sendable {
     }
 }
 
-struct JobStatus: Decodable {
+struct JobStatus: Decodable, Sendable {
     let id: Int
     let state: String
     let task: String
@@ -382,7 +399,7 @@ struct JobStatus: Decodable {
     }
 }
 
-struct JobResult: Decodable {
+struct JobResult: Decodable, Sendable {
     let message: String?
     let success: Int?
     let title: String?
@@ -414,7 +431,7 @@ struct JobResult: Decodable {
     }
 }
 
-struct ServerInfo: Decodable {
+struct ServerInfo: Decodable, Sendable {
     let archivesPerPage: Int
     let authenticatedProgress: Bool?
     let debugMode: Bool

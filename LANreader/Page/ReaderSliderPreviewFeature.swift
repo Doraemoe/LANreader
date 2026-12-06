@@ -200,7 +200,7 @@ private extension ArchiveReaderFeature {
         return .run { send in
             var results: [SliderPreviewThumbnailQueueResult] = []
             for sourceId in sourceArchiveIds {
-                let response = try await service.queuePageThumbnails(id: sourceId).value
+                let response = try await service.queuePageThumbnails(id: sourceId)
                 results.append(
                     SliderPreviewThumbnailQueueResult(archiveId: sourceId, response: response)
                 )
@@ -240,7 +240,7 @@ private extension ArchiveReaderFeature {
     func pollSliderThumbnailJob(jobId: Int, archiveId: String) -> Effect<Action> {
         .run { send in
             while true {
-                let status = try await service.checkBasicJobStatus(id: jobId).value
+                let status = try await service.checkBasicJobStatus(id: jobId)
                 await send(.sliderPreview(.thumbnailJobStatus(jobId, archiveId, status)))
                 if status.state == "finished" || status.state == "failed" {
                     return
@@ -599,7 +599,7 @@ private extension ArchiveReaderFeature {
             return stored ? .stored : .failed
         } catch {
             guard !Task.isCancelled else { return nil }
-            if LANraragiService.isBlockedByLowDataMode(error) {
+            if case .blockedByLowDataMode = error as? LANraragiError {
                 return .networkConstrained
             }
             let message = "failed to fetch slider preview thumbnail. id=\(target.sourceArchiveId) "

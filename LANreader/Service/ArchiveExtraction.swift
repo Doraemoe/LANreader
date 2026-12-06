@@ -20,14 +20,14 @@ extension LANraragiService {
         id: String
     ) async throws -> (pages: [ReaderExtractedPage], tankoubonDetails: TankoubonDetailsMetadata?) {
         guard id.isTankoubonArchiveId else {
-            let response = try await extractArchive(id: id).value
+            let response = try await extractArchive(id: id)
             return (
                 pages: Self.extractedPages(from: response.pages, archiveId: id),
                 tankoubonDetails: nil
             )
         }
 
-        let tankoubon = try await retrieveFullTankoubon(id: id).value
+        let tankoubon = try await retrieveFullTankoubon(id: id)
         var details = TankoubonDetailsMetadata(response: tankoubon)
         let archiveIds = Self.tankoubonArchiveIds(from: tankoubon)
         let archiveMetadata = Dictionary(
@@ -43,7 +43,7 @@ extension LANraragiService {
 
         for archiveId in archiveIds {
             let metadata = archiveMetadata[archiveId]
-            let response = try await extractArchive(id: archiveId).value
+            let response = try await extractArchive(id: archiveId)
             if response.pages.isEmpty {
                 archiveExtractionLogger.error("server returned empty pages. id=\(archiveId)")
             }

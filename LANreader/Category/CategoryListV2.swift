@@ -31,7 +31,7 @@ import SwiftUI
             case let .loadCategory(loading):
                 state.showLoading = loading
                 return .run { send in
-                    let categories = try await service.retrieveCategories().value
+                    let categories = try await service.retrieveCategories()
                     let items = categories.map { $0.toCategoryItem() }
                         .sorted { $0.pinned == "1" && $1.pinned != "1" }
                     await send(.populateCategory(items))

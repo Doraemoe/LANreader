@@ -171,14 +171,14 @@ private extension ReaderStampFeature {
     func loadArchiveStamps(archiveId: String, send: Send<Action>) async -> StampLoadOutcome {
         let pages: Set<Int>
         do {
-            pages = try await service.retrieveStampedPages(id: archiveId).value.pages
+            pages = try await service.retrieveStampedPages(id: archiveId).pages
         } catch {
             return await handleLoadError(error, context: "archive=\(archiveId)", send: send)
         }
         var outcome: StampLoadOutcome = .loaded
         for page in pages.sorted() {
             do {
-                let stamps = try await service.retrieveStamps(id: archiveId, page: page).value.result
+                let stamps = try await service.retrieveStamps(id: archiveId, page: page).result
                 await send(.pageStampsLoaded(sourceArchiveId: archiveId, sourcePageNumber: page, stamps: stamps))
             } catch {
                 let pageOutcome = await handleLoadError(
@@ -197,7 +197,7 @@ private extension ReaderStampFeature {
         if error is CancellationError || Task.isCancelled {
             return .stopped
         }
-        if error.asAFError?.responseCode == 404 {
+        if case .httpStatus(404, _) = error as? LANraragiError {
             logger.warning("stamps endpoint unavailable. \(context)")
             await send(.supportResolved(false))
             return .stopped
@@ -309,7 +309,7 @@ private extension ReaderStampFeature {
                 page: target.sourcePageNumber,
                 content: content,
                 position: target.position.rawValue
-            ).value
+            )
             guard response.success == 1 else {
                 logger.warning("server rejected stamp creation. \(logContext)")
                 await send(.creationFailed(target: target, content: draft))
@@ -330,7 +330,7 @@ private extension ReaderStampFeature {
             return try await service.retrieveStamps(
                 id: target.sourceArchiveId,
                 page: target.sourcePageNumber
-            ).value.result
+            ).result
         } catch {
             if error is CancellationError || Task.isCancelled { return nil }
             logger.warning("failed to refresh stamps after creation. \(logContext) \(error.localizedDescription)")
@@ -363,7 +363,7 @@ private extension ReaderStampFeature {
         state.requestInFlight = true
         return .run { send in
             do {
-                let response = try await service.updateStamp(id: target.stampId, content: content).value
+                let response = try await service.updateStamp(id: target.stampId, content: content)
                 guard response.success == 1 else {
                     logger.warning("server rejected stamp update. stamp=\(target.stampId)")
                     await send(.updateFailed(target: target, content: draft))
@@ -387,7 +387,7 @@ private extension ReaderStampFeature {
         state.requestInFlight = true
         return .run { send in
             do {
-                let response = try await service.deleteStamp(id: target.stampId).value
+                let response = try await service.deleteStamp(id: target.stampId)
                 guard response.success == 1 else {
                     logger.warning("server rejected stamp deletion. stamp=\(target.stampId)")
                     await send(.deleteFailed(target: target, content: content))

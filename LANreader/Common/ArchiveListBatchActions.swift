@@ -17,7 +17,7 @@ extension ArchiveListFeature {
                 do {
                     let response = try await service.removeArchiveFromCategory(
                         categoryId: categoryId, archiveId: archiveId
-                    ).value
+                    )
                     if response.success == 1 {
                         successIds.insert(archiveId)
                     } else {
@@ -115,7 +115,7 @@ extension ArchiveListFeature {
                 do {
                     let response = try await service.addArchiveToCategory(
                         categoryId: categoryId, archiveId: archiveId
-                    ).value
+                    )
                     if response.success == 1 {
                         successIds.insert(archiveId)
                     } else {
@@ -174,13 +174,13 @@ extension ArchiveListFeature {
         return .run { send in
             var createdTankoubon = false
             do {
-                let created = try await service.createTankoubon(name: name).value
+                let created = try await service.createTankoubon(name: name)
                 guard created.success == 1, let id = created.tankoubonId, !id.isEmpty else {
                     await send(.createTankoubonFailed(String(localized: "archive.selected.tankoubon.create.error")))
                     return
                 }
                 createdTankoubon = true
-                let updated = try await service.updateTankoubon(id: id, archives: archives).value
+                let updated = try await service.updateTankoubon(id: id, archives: archives)
                 guard updated.success == 1 else {
                     await send(.createTankoubonFailed(String(localized: "archive.selected.tankoubon.contents.error")))
                     return
@@ -217,12 +217,11 @@ extension ArchiveListFeature {
 
             for archiveId in state.selected.sorted() {
                 do {
-                    let request = if archiveId.isTankoubonArchiveId {
-                        await service.deleteTankoubon(id: archiveId)
+                    let response = if archiveId.isTankoubonArchiveId {
+                        try await service.deleteTankoubon(id: archiveId)
                     } else {
-                        await service.deleteArchive(id: archiveId)
+                        try await service.deleteArchive(id: archiveId)
                     }
-                    let response = try await request.value
                     if response.success == 1 {
                         successIds.insert(archiveId)
                     } else {
