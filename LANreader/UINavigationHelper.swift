@@ -91,12 +91,23 @@ private func appendDetails(
           let currentArchive = readerState.allArchives[id: readerState.currentArchiveId] else {
         return
     }
+    let target: ArchiveDetailsFeature.State.Target
+    if readerState.cached {
+        target = .cache
+    } else if readerState.currentArchiveId.isTankoubonArchiveId {
+        guard let tankoubonDetails = readerState.currentTankoubonDetails,
+              tankoubonDetails.id == readerState.currentArchiveId else {
+            return
+        }
+        target = .tankoubon(tankoubonDetails)
+    } else {
+        target = .archive
+    }
     path.append(
         .details(
             ArchiveDetailsFeature.State(
                 archive: currentArchive,
-                cached: readerState.cached,
-                tankoubonMetadata: readerState.currentTankoubonDetails
+                target: target
             )
         )
     )
@@ -147,9 +158,8 @@ private func syncTankoubonMetadata(
             path[id: id, case: \.reader]?.currentTankoubonDetails?.name = title
             path[id: id, case: \.reader]?.currentTankoubonDetails?.tags = tags
         case let .details(detailsState)
-            where !detailsState.cached && detailsState.tankoubonMetadata?.id == tankoubonId:
-            path[id: id, case: \.details]?.tankoubonMetadata?.name = title
-            path[id: id, case: \.details]?.tankoubonMetadata?.tags = tags
+            where detailsState.tankoubonMetadata?.id == tankoubonId:
+            path[id: id, case: \.details]?.updateTankoubonMetadata(title: title, tags: tags)
         default:
             break
         }

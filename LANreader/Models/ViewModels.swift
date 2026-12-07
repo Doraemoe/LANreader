@@ -19,7 +19,6 @@ public struct ArchiveItem: Identifiable, Equatable, Hashable, Sendable {
     let pagecount: Int
     let dateAdded: Int?
     var toc: [ArchiveChapter]?
-    var refresh: Bool = false
 }
 
 public struct CategoryItem: Identifiable, Equatable, Hashable, Sendable {

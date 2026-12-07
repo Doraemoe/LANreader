@@ -66,7 +66,7 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
         )
         let state = ArchiveDetailsFeature.State(
             archive: archive,
-            tankoubonMetadata: metadata
+            target: .tankoubon(metadata)
         )
         XCTAssertEqual(state.title, "Tank title")
         XCTAssertEqual(state.editableTags, "artist:tank")
@@ -131,15 +131,14 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
         let store = TestStore(
             initialState: ArchiveDetailsFeature.State(
                 archive: archive,
-                tankoubonMetadata: metadata
+                target: .tankoubon(metadata)
             )
         ) {
             ArchiveDetailsFeature()
         }
 
         await store.send(.updateLocalTankoubonMetadata("New title", "artist:new,series:one")) {
-            $0.tankoubonMetadata?.name = "New title"
-            $0.tankoubonMetadata?.tags = "artist:new,series:one"
+            $0.updateTankoubonMetadata(title: "New title", tags: "artist:new,series:one")
             $0.$archive.withLock {
                 $0.name = "New title"
                 $0.tags = "artist:new,series:one,artist:first"
@@ -177,9 +176,9 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
 
         let state = ArchiveDetailsFeature.State(
             archive: Shared(value: cache.toArchiveItem()),
-            cached: true
+            target: .cache
         )
-        XCTAssertEqual(state.deleteTarget, .cache)
+        XCTAssertEqual(state.target, .cache)
 
         let store = TestStore(initialState: state) {
             ArchiveDetailsFeature()
@@ -200,6 +199,25 @@ final class ArchiveDetailsTagParserTests: LANreaderTestCase {
 
         XCTAssertNil(try database.readCache(id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFolder.path))
+    }
+
+    @MainActor
+    func testUpdateArchiveMetadataSkipsCacheAndUntypedTankoubon() async {
+        let cachedStore = TestStore(
+            initialState: ArchiveDetailsFeature.State(
+                archive: Shared(value: makeDetailsArchive(id: "arc1")),
+                target: .cache
+            )
+        ) { ArchiveDetailsFeature() }
+        await cachedStore.send(.updateArchiveMetadata)
+
+        let untypedTankStore = TestStore(
+            initialState: ArchiveDetailsFeature.State(
+                archive: Shared(value: makeDetailsArchive(id: "TANK_1783084742")),
+                target: .archive
+            )
+        ) { ArchiveDetailsFeature() }
+        await untypedTankStore.send(.updateArchiveMetadata)
     }
 }
 
@@ -430,11 +448,11 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
                 .cache(CacheFeature.State()),
                 .reader(ArchiveReaderFeature.State(
                     currentArchiveId: archive.id, allArchives: [sharedArchive], cached: true)),
-                .details(ArchiveDetailsFeature.State(archive: sharedArchive, cached: true)),
+                .details(ArchiveDetailsFeature.State(archive: sharedArchive, target: .cache)),
                 .search(SearchFeature.State(keyword: "artist:dup")),
                 .reader(ArchiveReaderFeature.State(
                     currentArchiveId: archive.id, allArchives: [sharedArchive], cached: false)),
-                .details(ArchiveDetailsFeature.State(archive: sharedArchive, cached: false)),
+                .details(ArchiveDetailsFeature.State(archive: sharedArchive, target: .archive)),
                 .search(SearchFeature.State(keyword: "artist:dup")),
                 .reader(ArchiveReaderFeature.State(
                     currentArchiveId: archive.id, allArchives: [sharedArchive], cached: false))

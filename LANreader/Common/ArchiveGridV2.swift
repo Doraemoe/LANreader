@@ -11,9 +11,11 @@ import GRDBQuery
     @ObservableState
     public struct State: Equatable, Identifiable, Sendable {
         @Shared var archive: ArchiveItem
+        @SharedReader(.thumbnailRevisions) var thumbnailRevisions: [String: Int] = [:]
         var nonce = 0
 
         public var id: String { self.archive.id }
+        var thumbnailRevision: Int { thumbnailRevisions[id, default: 0] }
         let cached: Bool
 
         init(archive: Shared<ArchiveItem>, cached: Bool = false) {
@@ -25,7 +27,6 @@ import GRDBQuery
     public enum Action: Equatable {
         case load(Bool)
         case increaseNonce
-        case finishRefreshArchive
     }
 
     @Dependency(\.lanraragiService) var service
@@ -40,12 +41,8 @@ import GRDBQuery
                 if !force && exists == true {
                     return .none
                 }
-                return .run(priority: .utility) { [id = state.id, isTank = state.id.isTankoubonArchiveId] send in
-                    let thumbnailData = if isTank {
-                        try await service.retrieveTankoubonThumbnail(id: id)
-                    } else {
-                        try await service.retrieveArchiveThumbnail(id: id)
-                    }
+                return .run(priority: .utility) { [id = state.id] send in
+                    let thumbnailData = try await service.retrieveItemThumbnail(id: id)
                     guard let thumbnailData else {
                         return
                     }
@@ -61,11 +58,6 @@ import GRDBQuery
                 }
             case .increaseNonce:
                 state.nonce += 1
-                return .none
-            case .finishRefreshArchive:
-                state.$archive.withLock {
-                    $0.refresh = false
-                }
                 return .none
             }
         }
@@ -87,7 +79,7 @@ struct ArchiveGridV2: View {
             ?? (store.cached ? (try? database.readCache(store.id))?.thumbnail : nil)
         ZStack {
             imageView(thumbnailData: thumbnailData)
-                .id(store.nonce)
+                .id("\(store.nonce)-\(store.thumbnailRevision)")
             bottomGradient
             topBadges
             titleOverlay
@@ -103,12 +95,6 @@ struct ArchiveGridV2: View {
         .padding(2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .onChange(of: store.archive.refresh) { _, newValue in
-            if newValue {
-                store.send(.increaseNonce)
-                store.send(.finishRefreshArchive)
-            }
-        }
     }
 
     private var bottomGradient: some View {

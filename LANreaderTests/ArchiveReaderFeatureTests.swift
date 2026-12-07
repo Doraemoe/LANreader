@@ -1161,6 +1161,8 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         let database = try makeInMemoryDatabase()
         var initialState = makeState(archiveId: archiveId)
+        initialState.$thumbnailRevisions.withLock { $0 = [:] }
+        defer { initialState.$thumbnailRevisions.withLock { $0 = [:] } }
         initialState.pages = makePageStates(count: 3, archiveId: archiveId)
         initialState.currentPageIndex = 1
         let store = makeTestStore(initialState: initialState) {
@@ -1170,13 +1172,11 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.setThumbnail) {
             $0.settingThumbnail = true
         }
-        await store.receive(.setSuccess(String(localized: "archive.thumbnail.set"))) {
-            $0.successMessage = String(localized: "archive.thumbnail.set")
-        }
-        await store.receive(.finishThumbnailLoading) {
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: archiveId)) {
             $0.settingThumbnail = false
-            $0.allArchives[id: archiveId]?.withLock {
-                $0.refresh = true
+            $0.successMessage = String(localized: "archive.thumbnail.set")
+            $0.$thumbnailRevisions.withLock {
+                $0[archiveId] = 1
             }
         }
 
@@ -1197,6 +1197,8 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         let database = try makeInMemoryDatabase()
         var initialState = makeState(archiveId: tankId)
+        initialState.$thumbnailRevisions.withLock { $0 = [:] }
+        defer { initialState.$thumbnailRevisions.withLock { $0 = [:] } }
         initialState.pages = makePageStates(archiveId: tankId, sourceArchives: sourceArchives)
         initialState.currentPageIndex = 2
         let store = makeTestStore(initialState: initialState) {
@@ -1206,18 +1208,58 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.setThumbnail) {
             $0.settingThumbnail = true
         }
-        await store.receive(.setSuccess(String(localized: "archive.thumbnail.set"))) {
-            $0.successMessage = String(localized: "archive.thumbnail.set")
-        }
-        await store.receive(.finishThumbnailLoading) {
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: tankId)) {
             $0.settingThumbnail = false
-            $0.allArchives[id: tankId]?.withLock {
-                $0.refresh = true
+            $0.successMessage = String(localized: "archive.thumbnail.set")
+            $0.$thumbnailRevisions.withLock {
+                $0[tankId] = 1
             }
         }
 
         let savedThumbnail = try database.readArchiveThumbnail(tankId)
         XCTAssertEqual(savedThumbnail?.thumbnail, thumbnailData)
+    }
+
+    @MainActor
+    func testSetThumbnailFailureKeepsRevisionAndMultipleGridsObserveBump() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+
+        let archiveId = "archive"
+        stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/thumbnail")
+            && isMethodPUT()) { @Sendable _ in
+            HTTPStubsResponse(data: Data(), statusCode: 500, headers: nil)
+        }
+
+        var initialState = makeState(archiveId: archiveId)
+        initialState.$thumbnailRevisions.withLock { $0 = [:] }
+        defer { initialState.$thumbnailRevisions.withLock { $0 = [:] } }
+        initialState.pages = makePageStates(count: 2, archiveId: archiveId)
+
+        let archive = initialState.allArchives[id: archiveId]!
+        let firstGrid = GridFeature.State(archive: archive)
+        let secondGrid = GridFeature.State(archive: archive)
+        XCTAssertEqual(firstGrid.thumbnailRevision, 0)
+        XCTAssertEqual(secondGrid.thumbnailRevision, 0)
+
+        let store = makeTestStore(initialState: initialState)
+        store.exhaustivity = .off
+        await store.send(.setThumbnail) {
+            $0.settingThumbnail = true
+        }
+        await store.receive(\.setError)
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: nil)) {
+            $0.settingThumbnail = false
+        }
+        XCTAssertFalse(store.state.errorMessage.isEmpty)
+        XCTAssertEqual(store.state.thumbnailRevisions, [:])
+        XCTAssertEqual(firstGrid.thumbnailRevision, 0)
+        XCTAssertEqual(secondGrid.thumbnailRevision, 0)
+
+        initialState.$thumbnailRevisions.withLock { $0[archiveId, default: 0] += 1 }
+        XCTAssertEqual(firstGrid.thumbnailRevision, 1)
+        XCTAssertEqual(secondGrid.thumbnailRevision, 1)
     }
 
     @MainActor

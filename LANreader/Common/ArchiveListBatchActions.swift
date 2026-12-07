@@ -217,11 +217,7 @@ extension ArchiveListFeature {
 
             for archiveId in state.selected.sorted() {
                 do {
-                    let response = if archiveId.isTankoubonArchiveId {
-                        try await service.deleteTankoubon(id: archiveId)
-                    } else {
-                        try await service.deleteArchive(id: archiveId)
-                    }
+                    let response = try await service.deleteItem(id: archiveId)
                     if response.success == 1 {
                         successIds.insert(archiveId)
                     } else {

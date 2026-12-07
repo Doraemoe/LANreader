@@ -1174,6 +1174,102 @@ class LANraragiServiceTest: LANreaderTestCase {
         XCTAssertEqual(progress.page, 5)
     }
 
+    func testUnifiedItemThumbnailAndMutationRouting() async throws {
+        try await configureVerifiedClient()
+
+        let arcId = "archive_unified_1"
+        let tankId = self.tankId
+        let arcThumb = Data([0x01, 0x02]), tankThumb = Data([0x03, 0x04])
+        let okData = Data("ok".utf8), successData = Data("{ \"success\": 1 }".utf8)
+
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(arcId)/thumbnail") && isMethodGET()) { _ in
+            HTTPStubsResponse(data: arcThumb, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost") && isPath("/api/tankoubons/\(tankId)/thumbnail") && isMethodGET()) { _ in
+            HTTPStubsResponse(data: tankThumb, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(arcId)/thumbnail")
+            && containsQueryParams(["page": "2"]) && isMethodPUT()) { _ in
+            HTTPStubsResponse(data: okData, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost")
+            && isPath("/api/tankoubons/\(tankId)/thumbnail")
+            && containsQueryParams(["page": "3"]) && isMethodPUT()) { _ in
+            let body = Data("{ \"operation\": \"ok\", \"success\": 1 }".utf8)
+            return HTTPStubsResponse(data: body, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(arcId)/progress/4") && isMethodPUT()) { _ in
+            HTTPStubsResponse(data: okData, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost") && isPath("/api/tankoubons/\(tankId)/progress/6") && isMethodPUT()) { _ in
+            let json: [String: Any] = ["id": tankId, "operation": "ok", "page": 6, "lastreadtime": 1, "success": 1]
+            return HTTPStubsResponse(jsonObject: json, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(arcId)") && isMethodDELETE()) { _ in
+            HTTPStubsResponse(data: successData, statusCode: 200, headers: nil)
+        }
+        stub(condition: isHost("localhost") && isPath("/api/tankoubons/\(tankId)") && isMethodDELETE()) { _ in
+            HTTPStubsResponse(data: successData, statusCode: 200, headers: nil)
+        }
+
+        let fetchedArcThumb = try await service.retrieveItemThumbnail(id: arcId)
+        let fetchedTankThumb = try await service.retrieveItemThumbnail(id: tankId)
+        XCTAssertEqual(fetchedArcThumb, arcThumb)
+        XCTAssertEqual(fetchedTankThumb, tankThumb)
+
+        try await service.updateItemThumbnail(id: arcId, page: 2)
+        try await service.updateItemThumbnail(id: tankId, page: 3)
+        try await service.updateItemReadProgress(id: arcId, progress: 4)
+        try await service.updateItemReadProgress(id: tankId, progress: 6)
+
+        let deletedArc = try await service.deleteItem(id: arcId)
+        let deletedTank = try await service.deleteItem(id: tankId)
+        XCTAssertEqual(deletedArc.success, 1)
+        XCTAssertEqual(deletedTank.success, 1)
+    }
+
+    func testUnifiedItemMetadataRouting() async throws {
+        try await configureVerifiedClient()
+
+        let arcId = "archive_unified_2"
+        let tankId = self.tankId
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(arcId)/metadata") && isMethodGET()) { _ in
+            let body = Data("""
+            { "arcid": "\(arcId)", "extension": "zip", "isnew": false, "pagecount": 12,
+              "progress": 2, "tags": "artist:a", "title": "Single" }
+            """.utf8)
+            return HTTPStubsResponse(data: body, statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+        stub(condition: isHost("localhost")
+            && isPath("/api/tankoubons/\(tankId)/full")
+            && containsQueryParams(["page": "-1"])
+            && isMethodGET()) { _ in
+            let body = Data("""
+            {
+              "result": {
+                "id": "\(tankId)", "name": "Tank", "tags": "series:b", "progress": 5,
+                "archives": ["a1", "a2"],
+                "full_data": [
+                  { "arcid": "a1", "extension": "zip", "isnew": false, "pagecount": 10, "progress": 0, "title": "P1" },
+                  { "arcid": "a2", "extension": "cbz", "isnew": false, "pagecount": 15, "progress": 0, "title": "P2" }
+                ]
+              },
+              "total": 2, "filtered": 2
+            }
+            """.utf8)
+            return HTTPStubsResponse(data: body, statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+
+        let arcMeta = try await service.retrieveItemMetadata(id: arcId)
+        let tankMeta = try await service.retrieveItemMetadata(id: tankId)
+        XCTAssertEqual(arcMeta.name, "Single")
+        XCTAssertEqual(arcMeta.pagecount, 12)
+        XCTAssertEqual(tankMeta.name, "Tank")
+        XCTAssertEqual(tankMeta.pagecount, 25)
+        XCTAssertEqual(tankMeta.progress, 5)
+    }
+
     func testRetrieveCategories() async throws {
         try await configureVerifiedClient()
 
