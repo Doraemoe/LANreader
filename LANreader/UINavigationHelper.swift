@@ -203,3 +203,28 @@ func makeArchiveFlowDestination(_ store: StoreOf<ArchiveFlowPath>) -> UIViewCont
         UISearchViewV2Controller(store: searchStore)
     }
 }
+
+extension ArchiveListFeature.State {
+    mutating func refreshThumbnail(id: String) {
+        archives[id: id]?.nonce += 1
+        archivesToDisplay[id: id]?.nonce += 1
+    }
+}
+
+func refreshThumbnailInPath(
+    archiveId: String,
+    in path: inout StackState<ArchiveFlowPath.State>
+) {
+    for id in path.ids {
+        switch path[id: id] {
+        case .categoryArchives:
+            path[id: id, case: \.categoryArchives]?.archiveList.refreshThumbnail(id: archiveId)
+        case .search:
+            path[id: id, case: \.search]?.archiveList.refreshThumbnail(id: archiveId)
+        case .cache:
+            path[id: id, case: \.cache]?.archives[id: archiveId]?.nonce += 1
+        case .reader, .details, .none:
+            break
+        }
+    }
+}

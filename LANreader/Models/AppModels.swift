@@ -260,9 +260,3 @@ extension SharedReaderKey where Self == InMemoryKey<IdentifiedArrayOf<ArchiveIte
     inMemory("archive")
   }
 }
-
-extension SharedReaderKey where Self == InMemoryKey<[String: Int]> {
-    static var thumbnailRevisions: Self {
-        inMemory("thumbnailRevisions")
-    }
-}

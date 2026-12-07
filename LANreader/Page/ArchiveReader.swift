@@ -25,7 +25,6 @@ import Logging
         @Shared(.appStorage(SettingsKey.showStamps)) var showStamps = false
         @SharedReader(.appStorage(SettingsKey.restartFinished)) var restartFinished = false
         @SharedReader(.cachedArchiveIds) var cachedArchiveIds: Set<String> = []
-        @Shared(.thumbnailRevisions) var thumbnailRevisions: [String: Int] = [:]
 
         var currentArchiveId = ""
         var currentPageIndex = 0
@@ -241,9 +240,8 @@ import Logging
                 return setThumbnail(state: &state)
             case let .finishThumbnailLoading(updatedArchiveId):
                 state.settingThumbnail = false
-                if let updatedArchiveId {
+                if updatedArchiveId != nil {
                     state.successMessage = String(localized: "archive.thumbnail.set")
-                    state.$thumbnailRevisions.withLock { $0[updatedArchiveId, default: 0] += 1 }
                 }
                 return .none
             case let .setSuccess(message):

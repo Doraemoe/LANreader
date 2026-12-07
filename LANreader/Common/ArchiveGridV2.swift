@@ -11,11 +11,9 @@ import GRDBQuery
     @ObservableState
     public struct State: Equatable, Identifiable, Sendable {
         @Shared var archive: ArchiveItem
-        @SharedReader(.thumbnailRevisions) var thumbnailRevisions: [String: Int] = [:]
         var nonce = 0
 
         public var id: String { self.archive.id }
-        var thumbnailRevision: Int { thumbnailRevisions[id, default: 0] }
         let cached: Bool
 
         init(archive: Shared<ArchiveItem>, cached: Bool = false) {
@@ -79,7 +77,7 @@ struct ArchiveGridV2: View {
             ?? (store.cached ? (try? database.readCache(store.id))?.thumbnail : nil)
         ZStack {
             imageView(thumbnailData: thumbnailData)
-                .id("\(store.nonce)-\(store.thumbnailRevision)")
+                .id(store.nonce)
             bottomGradient
             topBadges
             titleOverlay

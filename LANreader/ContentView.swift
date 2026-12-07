@@ -173,6 +173,17 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                     logger.error("failed to queue url to download. url=\(url) \(error)")
                     await send(.setErrorMessage(error.localizedDescription))
                 }
+            case let .library(.path(.element(
+                id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+            ))),
+                let .category(.path(.element(
+                    id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+                ))),
+                let .search(.path(.element(
+                    id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+                ))):
+                refreshThumbnail(archiveId: id, state: &state)
+                return .none
             case let .setErrorMessage(message):
                 state.errorMessage = message
                 return .none
@@ -226,6 +237,14 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 await send(.setErrorMessage(String(localized: "error.deeplink.archive")))
             }
         }
+    }
+
+    private func refreshThumbnail(archiveId: String, state: inout State) {
+        state.library.archiveList.refreshThumbnail(id: archiveId)
+        state.search.root.archiveList.refreshThumbnail(id: archiveId)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.library.path)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.category.path)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.search.path)
     }
 
     @Reducer
