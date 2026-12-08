@@ -60,8 +60,10 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
         state.formKey = "apiKey"
 
         let isolatedService = LANraragiService()
+        let recorder = NotificationBannerRecorder()
         let store = withDependencies {
             $0.lanraragiService = isolatedService
+            $0.notificationBanner = recorder.client
         } operation: {
             TestStore(initialState: state) {
                 LANraragiConfigFeature()
@@ -71,11 +73,11 @@ final class LANraragiConfigFeatureTests: LANreaderTestCase {
         store.exhaustivity = .off(showSkippedAssertions: false)
 
         await store.send(.verifyServer)
-        await store.receive(\.setErrorMessage)
+        await store.receive(\.verifyFailed)
         await store.finish()
         XCTAssertFalse(store.state.isVerifying)
         XCTAssertNil(store.state.alert)
-        XCTAssertFalse(store.state.errorMessage.isEmpty)
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
     }
 
     func testVerifyServerEnablesServerProgressWhenAuthProgressHasApiKey() async {

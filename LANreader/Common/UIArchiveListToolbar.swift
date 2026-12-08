@@ -141,7 +141,7 @@ extension UIArchiveListViewController {
     @objc func promptForTankoubonName(_: UIBarButtonItem) {
         guard store.canStartBatchAction else { return }
         guard !store.selected.contains(where: \.isTankoubonArchiveId) else {
-            store.send(.setErrorMessage(String(localized: "archive.selected.tankoubon.nested.error")))
+            store.send(.nestedTankoubonRejected)
             return
         }
         let alert = UIAlertController(

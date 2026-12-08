@@ -13,7 +13,6 @@ import LocalAuthentication
         var disableBiometricsAuth = false
         var showPin = false
         var newPin = ""
-        var errorMessage = ""
     }
 
     public enum Action: Equatable, BindableAction {
@@ -24,12 +23,12 @@ import LocalAuthentication
         case submitPin
         case authenticate
         case authenticateResult(Bool)
-        case setErrorMessage(String)
 
         case savePasscode(String)
     }
 
     @Dependency(\.dismiss) var dismiss
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public var body: some Reducer<State, Action> {
         BindingReducer()
@@ -52,6 +51,7 @@ import LocalAuthentication
                     return .none
                 }
 
+                var errorMessage: String?
                 if state.pin.count == 6 {
                     state.authenticating = true
                     switch state.lockState {
@@ -69,7 +69,7 @@ import LocalAuthentication
                             state.newPin = ""
                             state.pin = ""
                             state.lockState = .new
-                            state.errorMessage = String(localized: "error.passcode.verify")
+                            errorMessage = String(localized: "error.passcode.verify")
                         }
                     case .normal:
                         let storedPasscode = state.passcode
@@ -79,7 +79,7 @@ import LocalAuthentication
                             }
                         } else {
                             state.pin = ""
-                            state.errorMessage = String(localized: "error.passcode.mismatch")
+                            errorMessage = String(localized: "error.passcode.mismatch")
                         }
                     case .remove:
                         let storedPasscode = state.passcode
@@ -90,11 +90,16 @@ import LocalAuthentication
                             }
                         } else {
                             state.pin = ""
-                            state.errorMessage = String(localized: "error.passcode.mismatch")
+                            errorMessage = String(localized: "error.passcode.mismatch")
                         }
                     }
                 }
                 state.authenticating = false
+                if let errorMessage {
+                    return .run { _ in
+                        await notificationBanner.showError(errorMessage)
+                    }
+                }
                 // this code is never reached under  normal circumstances. If the user pastes a text with count higher than the
                 // max digits, we remove the additional characters and make a recursive call.
                 if state.pin.count > 6 {
@@ -205,16 +210,6 @@ struct LockScreen: View {
                 && !store.authenticating
                 && !store.disableBiometricsAuth {
                 store.send(.authenticate)
-            }
-        }
-        .onChange(of: store.errorMessage) {
-            if !store.errorMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "error"),
-                    subtitle: store.errorMessage,
-                    style: .danger
-                )
-                store.send(.setErrorMessage(""))
             }
         }
     }

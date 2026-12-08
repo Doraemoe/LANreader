@@ -258,7 +258,11 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
         readerState.currentTankoubonDetails = metadata
         initialState.path.append(.reader(readerState))
 
-        let store = try makeFlowLibraryTestStore(initialState: initialState)
+        let recorder = NotificationBannerRecorder()
+        let store = try makeFlowLibraryTestStore(
+            initialState: initialState,
+            notificationBanner: recorder.client
+        )
         let readerID = try XCTUnwrap(store.state.path.ids.first)
         await store.send(.path(.element(id: readerID, action: .reader(.openDetailsTapped))))
         let detailsID = try XCTUnwrap(store.state.path.ids.last)
@@ -269,7 +273,8 @@ final class ArchiveFlowConsistencyTests: LANreaderTestCase {
             action: .details(.binding(.set(\.editableTags, "artist:new,series:one")))
         )))
         await store.send(.path(.element(id: detailsID, action: .details(.updateArchiveMetadata))))
-        await store.receive(\.path[id: detailsID].details.setSuccessMessage, timeout: .seconds(5))
+        await store.finish(timeout: .seconds(5))
+        XCTAssertEqual(recorder.successMessages, [String(localized: "archive.metadata.update.success")])
 
         await store.send(.path(.popFrom(id: detailsID)))
         guard case let .reader(syncedReader) = store.state.path[id: readerID] else {
@@ -646,13 +651,17 @@ private func drainMainQueue() async {
 @MainActor
 private func makeFlowLibraryTestStore(
     initialState: LibraryFeature.State,
-    database: AppDatabase? = nil
+    database: AppDatabase? = nil,
+    notificationBanner: NotificationBannerClient? = nil
 ) throws -> TestStoreOf<LibraryFeature> {
     let database = try database ?? AppDatabase(DatabaseQueue())
     let store = TestStore(initialState: initialState) {
         LibraryFeature()
     } withDependencies: {
         $0.appDatabase = database
+        if let notificationBanner {
+            $0.notificationBanner = notificationBanner
+        }
     }
     store.exhaustivity = .off
     return store

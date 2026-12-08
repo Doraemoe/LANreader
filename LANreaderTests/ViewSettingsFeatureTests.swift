@@ -29,6 +29,77 @@ final class ViewSettingsFeatureTests: LANreaderTestCase {
     }
 
     @MainActor
+    func testRepeatedWrongPasscodeEmitsErrorBannerEachTime() async {
+        var initialState = LockScreenFeature.State(lockState: .normal)
+        initialState.$passcode.withLock { $0 = "123456" }
+        defer { initialState.$passcode.withLock { $0 = "" } }
+
+        let recorder = NotificationBannerRecorder()
+        let store = TestStore(initialState: initialState) {
+            LockScreenFeature()
+        } withDependencies: {
+            $0.notificationBanner = recorder.client
+        }
+
+        for _ in 0..<2 {
+            await store.send(.setPin("000000")) {
+                $0.pin = "000000"
+            }
+            await store.send(.submitPin) {
+                $0.pin = ""
+                $0.authenticating = false
+            }
+        }
+        await store.finish()
+
+        XCTAssertEqual(
+            recorder.errorMessages,
+            [
+                String(localized: "error.passcode.mismatch"),
+                String(localized: "error.passcode.mismatch")
+            ]
+        )
+    }
+
+    func testNotificationBannerClientSkipsEmptyMessagesAndMapsDefaultTitles() async {
+        let recorder = NotificationBannerRecorder()
+        let client = recorder.client
+
+        await client.showError("")
+        await client.showSuccess("")
+        await client.showWarning("")
+        let cancelledTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await client.showError("cancelled")
+        }
+        await cancelledTask.value
+        await client.showError("disk full")
+        await client.showSuccess("saved")
+        await client.showWarning("rar warning")
+
+        XCTAssertEqual(
+            recorder.messages,
+            [
+                NotificationBannerMessage(
+                    title: String(localized: "error"),
+                    subtitle: "disk full",
+                    style: .error
+                ),
+                NotificationBannerMessage(
+                    title: String(localized: "success"),
+                    subtitle: "saved",
+                    style: .success
+                ),
+                NotificationBannerMessage(
+                    title: String(localized: "warning"),
+                    subtitle: "rar warning",
+                    style: .warning
+                )
+            ]
+        )
+    }
+
+    @MainActor
     func testCustomSortExplanationWrapsVerticallyOnCompactPhoneWidth() async throws {
         let store = Store(initialState: ViewSettingsFeature.State()) {
             ViewSettingsFeature()

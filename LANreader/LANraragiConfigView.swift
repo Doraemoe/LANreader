@@ -18,7 +18,6 @@ import Logging
         var formKey = ""
 
         var isVerifying = false
-        var errorMessage = ""
 
         public init() {
             self.formUrl = self.url
@@ -30,7 +29,7 @@ import Logging
         case binding(BindingAction<State>)
         case verifyServer
         case saveComplate
-        case setErrorMessage(String)
+        case verifyFailed
         case showInsecureConnectionAlert
         case alert(PresentationAction<Alert>)
 
@@ -43,6 +42,7 @@ import Logging
 
     @Dependency(\.lanraragiService) var lanraragiService
     @Dependency(\.dismiss) var dismiss
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public var body: some Reducer<State, Action> {
         BindingReducer()
@@ -62,7 +62,8 @@ import Logging
                     if case .insecureConnection = error as? LANraragiError {
                         await send(.showInsecureConnectionAlert)
                     } else {
-                        await send(.setErrorMessage(error.localizedDescription))
+                        await send(.verifyFailed)
+                        await notificationBanner.showError(error.localizedDescription)
                     }
                 }
             case .showInsecureConnectionAlert:
@@ -80,8 +81,7 @@ import Logging
                 return .run { _ in
                     await self.dismiss()
                 }
-            case let .setErrorMessage(errorMessage):
-                state.errorMessage = errorMessage
+            case .verifyFailed:
                 state.isVerifying = false
                 return .none
             case .binding:
@@ -144,16 +144,6 @@ struct LANraragiConfigView: View {
                 focused = .apiKey
             } else {
                 store.send(.verifyServer)
-            }
-        }
-        .onChange(of: store.errorMessage) {
-            if !store.errorMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "error"),
-                    subtitle: store.errorMessage,
-                    style: .danger
-                )
-                store.send(.setErrorMessage(""))
             }
         }
         .alert($store.scope(\.$alert, action: \.alert))

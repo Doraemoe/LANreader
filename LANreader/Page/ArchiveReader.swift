@@ -40,8 +40,6 @@ import Logging
         var extracting = false
         var controlUiHidden = false
         var settingThumbnail = false
-        var errorMessage = ""
-        var successMessage = ""
         var showAutoPageConfig = false
         var autoPage = AutomaticPageFeature.State()
         var lastAutoPageIndex: Int?
@@ -102,8 +100,7 @@ import Logging
         case sliderPreview(ReaderSliderPreviewFeature.Action)
         case setThumbnail
         case finishThumbnailLoading(updatedArchiveId: String?)
-        case setError(String)
-        case setSuccess(String)
+        case showFileTypeWarning
         case downloadPages
         case finishDownloadPages
         case removeCache
@@ -124,6 +121,7 @@ import Logging
     @Dependency(\.imageService) var imageService
     @Dependency(\.continuousClock) var clock
     @Dependency(\.uuid) var uuid
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public enum CancelId: Sendable {
         case updateProgress
@@ -241,15 +239,15 @@ import Logging
             case let .finishThumbnailLoading(updatedArchiveId):
                 state.settingThumbnail = false
                 if updatedArchiveId != nil {
-                    state.successMessage = String(localized: "archive.thumbnail.set")
+                    return .run { _ in
+                        await notificationBanner.showSuccess(String(localized: "archive.thumbnail.set"))
+                    }
                 }
                 return .none
-            case let .setSuccess(message):
-                state.successMessage = message
-                return .none
-            case let .setError(message):
-                state.errorMessage = message
-                return .none
+            case .showFileTypeWarning:
+                return .run { _ in
+                    await notificationBanner.showWarning(String(localized: "warning.file.type"))
+                }
             case let .page(.element(id: id, action: .storedImageResolved(shouldDisplayAsSplitPages))):
                 ReaderSplitPageCoordinator.handleSplitResolution(
                     id: id,
@@ -286,9 +284,9 @@ import Logging
             case .downloadPages:
                 return downloadPages(state: state)
             case .finishDownloadPages:
-                let successMessage = String(localized: "archive.cache.added")
-                state.successMessage = successMessage
-                return .none
+                return .run { _ in
+                    await notificationBanner.showSuccess(String(localized: "archive.cache.added"))
+                }
             case .removeCache:
                 state.alert = AlertState {
                     TextState("archive.cache.remove.message")
@@ -325,8 +323,6 @@ import Logging
         state.collectionScrolling = false
         state.pendingSplitResolutions = [:]
         state.lastAutoPageIndex = nil
-        state.errorMessage = ""
-        state.successMessage = ""
         state.currentTankoubonDetails = nil
         state.estimatedPageAspectRatio = ReaderPageLayout.defaultAspectRatio
         state.stamp.resetTransientState()
@@ -423,9 +419,8 @@ private extension ArchiveReaderFeature {
             at: cacheFolder, includingPropertiesForKeys: []
         ) else {
             state.sliderPreview.resetArchiveState()
-            state.controlUiHidden = true
             state.extracting = false
-            return .send(.setError(String(localized: "archive.cache.load.failed")))
+            return presentError(String(localized: "archive.cache.load.failed"), state: &state)
         }
 
         let pageState: [PageFeature.State] = content.compactMap { url in
@@ -465,14 +460,17 @@ private extension ArchiveReaderFeature {
 
             if extraction.pages.isEmpty {
                 logger.error("server returned empty pages. id=\(id)")
-                let errorMessage = String(localized: "error.page.empty")
-                await send(.setError(errorMessage))
+                await send(.finishExtracting(extraction.pages, extraction.tankoubonDetails))
+                await send(.toggleControlUi(false))
+                await notificationBanner.showError(String(localized: "error.page.empty"))
+            } else {
+                await send(.finishExtracting(extraction.pages, extraction.tankoubonDetails))
             }
-            await send(.finishExtracting(extraction.pages, extraction.tankoubonDetails))
         } catch: { error, send in
             logger.error("failed to extract archive page. id=\(id) \(error)")
-            await send(.setError(error.localizedDescription))
             await send(.finishExtracting([], nil))
+            await send(.toggleControlUi(false))
+            await notificationBanner.showError(error.localizedDescription)
         }
     }
 
@@ -617,8 +615,9 @@ private extension ArchiveReaderFeature {
             await send(.finishThumbnailLoading(updatedArchiveId: id))
         } catch: { [id = state.currentArchiveId] error, send in
             logger.error("Failed to set current page as thumbnail. id=\(id) \(error)")
-            await send(.setError(error.localizedDescription))
             await send(.finishThumbnailLoading(updatedArchiveId: nil))
+            await send(.toggleControlUi(false))
+            await notificationBanner.showError(error.localizedDescription)
         }
     }
 
@@ -677,7 +676,8 @@ private extension ArchiveReaderFeature {
             await send(.finishDownloadPages)
         } catch: { error, send in
             logger.error("failed to cache archive \(error)")
-            await send(.setError(error.localizedDescription))
+            await send(.toggleControlUi(false))
+            await notificationBanner.showError(error.localizedDescription)
         }
     }
 
@@ -685,15 +685,16 @@ private extension ArchiveReaderFeature {
         .run { [id = state.currentArchiveId] send in
             let deleted = try database.deleteCache(id)
             if deleted != true {
-                let errorMessage = String(localized: "archive.cache.remove.failed")
-                await send(.setError(errorMessage))
+                await send(.toggleControlUi(false))
+                await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
             } else {
                 await cacheDownloadService.removeCachedPages(archiveId: id)
                 await send(.removeCacheSuccess)
             }
         } catch: { [id = state.currentArchiveId] error, send in
             logger.error("failed to remove archive cache, id=\(id) \(error)")
-            await send(.setError(error.localizedDescription))
+            await send(.toggleControlUi(false))
+            await notificationBanner.showError(error.localizedDescription)
         }
     }
 
@@ -711,6 +712,18 @@ private extension ArchiveReaderFeature {
             ReaderStampFeature.cancelEffects(),
             ReaderChapterFeature.cancelEffects(),
             state.cached ? .send(.loadCached) : .send(.extractArchive)
+        )
+    }
+}
+
+extension ArchiveReaderFeature {
+    func presentError(_ message: String, state: inout State) -> Effect<Action> {
+        state.controlUiHidden = false
+        state.lastAutoPageIndex = nil
+        state.sliderPreview.resetDisplayState()
+        return .merge(
+            .cancel(id: CancelId.autoPage),
+            .run { _ in await notificationBanner.showError(message) }
         )
     }
 }

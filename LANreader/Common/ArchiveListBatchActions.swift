@@ -53,12 +53,17 @@ extension ArchiveListFeature {
         }
         state.loading = false
         state.batchActionInProgress = false
-        if hadErrors {
-            state.errorMessage = String(localized: "archive.selected.category.remove.error")
-        } else {
-            state.successMessage = String(localized: "archive.selected.category.remove.success")
+        let bannerEffect: EffectOf<Self> = .run { _ in
+            if hadErrors {
+                await notificationBanner.showError(String(localized: "archive.selected.category.remove.error"))
+            } else {
+                await notificationBanner.showSuccess(String(localized: "archive.selected.category.remove.success"))
+            }
         }
-        return reloadPageAfterRemoval(state: &state, removedCount: archiveIds.count)
+        return .merge(
+            bannerEffect,
+            reloadPageAfterRemoval(state: &state, removedCount: archiveIds.count)
+        )
     }
 
     func handleConfirmDelete(state: inout State) -> EffectOf<Self> {
@@ -86,19 +91,21 @@ extension ArchiveListFeature {
             }
         }
         state.loading = false
-        if hadErrors {
-            state.errorMessage = String(localized: "archive.selected.delete.error")
-        } else {
-            state.successMessage = String(localized: "archive.selected.delete.success")
+        let bannerEffect: EffectOf<Self> = .run { _ in
+            if hadErrors {
+                await notificationBanner.showError(String(localized: "archive.selected.delete.error"))
+            } else {
+                await notificationBanner.showSuccess(String(localized: "archive.selected.delete.success"))
+            }
         }
         if archiveIds.contains(where: \.isTankoubonArchiveId) {
             state.preserveSelectionOnNextPopulate = true
             let page = state.paginationActive
                 ? PaginationPositioning.clampedPage(state.currentPage, pageCount: state.pageCount)
                 : 0
-            return loadArchives(state: &state, page: page)
+            return .merge(bannerEffect, loadArchives(state: &state, page: page))
         }
-        return reloadPageAfterRemoval(state: &state, removedCount: archiveIds.count)
+        return .merge(bannerEffect, reloadPageAfterRemoval(state: &state, removedCount: archiveIds.count))
     }
 
     func handleAddArchivesToCategory(_ categoryId: String, state: inout State) -> EffectOf<Self> {
@@ -149,24 +156,27 @@ extension ArchiveListFeature {
         archiveIds.forEach { state.selected.remove($0) }
         state.loading = false
         state.batchActionInProgress = false
-        if hadErrors {
-            state.errorMessage = String(localized: "archive.selected.category.add.error")
-        } else {
-            state.successMessage = String(localized: "archive.selected.category.add.success")
+        return .run { _ in
+            if hadErrors {
+                await notificationBanner.showError(String(localized: "archive.selected.category.add.error"))
+            } else {
+                await notificationBanner.showSuccess(String(localized: "archive.selected.category.add.success"))
+            }
         }
-        return .none
     }
 
     func handleCreateTankoubon(_ rawName: String, state: inout State) -> EffectOf<Self> {
         guard state.canStartBatchAction else { return .none }
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            state.errorMessage = String(localized: "archive.selected.tankoubon.name.required")
-            return .none
+            return .run { _ in
+                await notificationBanner.showError(String(localized: "archive.selected.tankoubon.name.required"))
+            }
         }
         guard !state.selected.contains(where: \.isTankoubonArchiveId) else {
-            state.errorMessage = String(localized: "archive.selected.tankoubon.nested.error")
-            return .none
+            return .run { _ in
+                await notificationBanner.showError(String(localized: "archive.selected.tankoubon.nested.error"))
+            }
         }
         state.loading = true
         state.batchActionInProgress = true
@@ -199,15 +209,20 @@ extension ArchiveListFeature {
     func handleCreateTankoubonSucceeded(state: inout State) -> EffectOf<Self> {
         state.loading = false
         state.batchActionInProgress = false
-        state.successMessage = String(localized: "archive.selected.tankoubon.create.success")
-        return .send(.reloadFromFirstPage)
+        return .merge(
+            .run { _ in
+                await notificationBanner.showSuccess(String(localized: "archive.selected.tankoubon.create.success"))
+            },
+            .send(.reloadFromFirstPage)
+        )
     }
 
     func handleCreateTankoubonFailed(_ message: String, state: inout State) -> EffectOf<Self> {
         state.loading = false
         state.batchActionInProgress = false
-        state.errorMessage = message
-        return .none
+        return .run { _ in
+            await notificationBanner.showError(message)
+        }
     }
 
     private func deleteSelected(_ state: State) -> EffectOf<Self> {

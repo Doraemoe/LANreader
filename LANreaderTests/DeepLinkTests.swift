@@ -149,13 +149,16 @@ final class DeepLinkTests: LANreaderTestCase {
     func testReadLinkIgnoresCacheWithoutPreferCached() async throws {
         try await configureTestServer()
         stubArchiveMetadata(id: "abc123", statusCode: 500)
-        let store = try makeAppTestStore(database: savedCache(id: "abc123"))
+        let recorder = NotificationBannerRecorder()
+        let store = try makeAppTestStore(
+            database: savedCache(id: "abc123"),
+            notificationBanner: recorder.client
+        )
 
         await store.send(.openURL(try url("lanreader://read?id=abc123")))
-        await store.receive(\.setErrorMessage) {
-            $0.errorMessage = String(localized: "error.deeplink.archive")
-        }
+        await store.finish(timeout: .seconds(5))
 
+        XCTAssertEqual(recorder.errorMessages, [String(localized: "error.deeplink.archive")])
         XCTAssertNil(store.state.pendingDeepLink)
         XCTAssertTrue(store.state.library.path.isEmpty)
     }
@@ -273,11 +276,14 @@ final class DeepLinkTests: LANreaderTestCase {
             )
         }
         let database = try AppDatabase(DatabaseQueue())
-        let store = try makeAppTestStore(database: database)
+        let recorder = NotificationBannerRecorder()
+        let store = try makeAppTestStore(database: database, notificationBanner: recorder.client)
 
         await store.send(.openURL(try url("lanreader://download?url=http%3A%2F%2Fexample.com%2Fg%2F1")))
         await store.receive(\.queueUrlDownload)
-        await store.receive(\.setSuccessMessage)
+        await store.finish(timeout: .seconds(5))
+
+        XCTAssertEqual(recorder.successMessages, [String(localized: "download.queue.success")])
 
         let jobs = try database.readAllDownloadJobs()
         XCTAssertEqual(jobs.map(\.id), [42])
@@ -540,7 +546,8 @@ private func makeAppState(
 @MainActor
 private func makeAppTestStore(
     initialState: AppFeature.State? = nil,
-    database: AppDatabase? = nil
+    database: AppDatabase? = nil,
+    notificationBanner: NotificationBannerClient? = nil
 ) throws -> TestStoreOf<AppFeature> {
     let database = try database ?? AppDatabase(DatabaseQueue())
     let store = TestStore(initialState: initialState ?? makeAppState()) {
@@ -549,6 +556,9 @@ private func makeAppTestStore(
         $0.appDatabase = database
         $0.date.now = Date(timeIntervalSince1970: 1)
         $0.defaultAppStorage = .standard
+        if let notificationBanner {
+            $0.notificationBanner = notificationBanner
+        }
     }
     store.exhaustivity = .off
     store.timeout = .seconds(5)

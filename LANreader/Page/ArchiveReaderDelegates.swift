@@ -108,8 +108,7 @@ extension ArchiveReaderFeature {
             applyDeletedStamp(target: target, state: &state)
             return .none
         case let .errorOccurred(message):
-            state.errorMessage = message
-            return .none
+            return presentError(message, state: &state)
         }
     }
 
@@ -200,8 +199,7 @@ extension ArchiveReaderFeature {
             applyDeletedChapter(target: target, state: &state)
             return .none
         case let .errorOccurred(message):
-            state.errorMessage = message
-            return .none
+            return presentError(message, state: &state)
         }
     }
 

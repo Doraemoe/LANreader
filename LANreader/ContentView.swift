@@ -1,32 +1,7 @@
 //  Created 22/8/20.
 import ComposableArchitecture
 import SwiftUI
-import NotificationBannerSwift
 import Logging
-
-@MainActor
-func showNotificationBanner(title: String, subtitle: String, style: BannerStyle) {
-    let banner = FloatingNotificationBanner(title: title, subtitle: subtitle, style: style)
-    let safeAreaInsets = UIApplication.shared.connectedScenes
-        .compactMap { $0 as? UIWindowScene }
-        .flatMap(\.windows)
-        .first(where: \.isKeyWindow)?
-        .safeAreaInsets ?? .zero
-
-    banner.show(
-        edgeInsets: notificationBannerEdgeInsets(safeAreaInsets: safeAreaInsets),
-        cornerRadius: 14
-    )
-}
-
-func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets {
-    UIEdgeInsets(
-        top: safeAreaInsets.top + 8,
-        left: safeAreaInsets.left + 8,
-        bottom: 8,
-        right: safeAreaInsets.right + 8
-    )
-}
 
 @Reducer public struct AppFeature: Sendable {
     private let logger = Logger(label: "AppFeature")
@@ -45,8 +20,6 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
         @Shared(.archive) var archiveItems: IdentifiedArrayOf<ArchiveItem> = []
 
         var pendingDeepLink: DeepLinkRoute?
-        var successMessage = ""
-        var errorMessage = ""
 
         var library = LibraryFeature.State()
         var category = CategoryFeature.State()
@@ -85,12 +58,11 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
         case openURL(URL)
         case deepLinkArchiveLoaded(ArchiveItem, cached: Bool)
         case queueUrlDownload(URL)
-        case setErrorMessage(String)
-        case setSuccessMessage(String)
     }
 
     @Dependency(\.lanraragiService) var service
     @Dependency(\.appDatabase) var database
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public var body: some Reducer<State, Action> {
         BindingReducer()
@@ -161,17 +133,17 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 }
                 return openOrQueueDeepLink(.reader(archive, cached: cached), state: &state)
             case let .queueUrlDownload(url):
-                return .run { send in
+                return .run { _ in
                     let response = try await service.queueUrlDownload(downloadUrl: url.absoluteString)
                     guard var downloadJob = response.toQueuedDownloadJob(lastUpdate: Date()) else {
-                        await send(.setErrorMessage(String(localized: "error.download.queue")))
+                        await notificationBanner.showError(String(localized: "error.download.queue"))
                         return
                     }
                     try database.saveDownloadJob(&downloadJob)
-                    await send(.setSuccessMessage(String(localized: "download.queue.success")))
-                } catch: { error, send in
+                    await notificationBanner.showSuccess(String(localized: "download.queue.success"))
+                } catch: { error, _ in
                     logger.error("failed to queue url to download. url=\(url) \(error)")
-                    await send(.setErrorMessage(error.localizedDescription))
+                    await notificationBanner.showError(error.localizedDescription)
                 }
             case let .library(.path(.element(
                 id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
@@ -183,12 +155,6 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                     id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
                 ))):
                 refreshThumbnail(archiveId: id, state: &state)
-                return .none
-            case let .setErrorMessage(message):
-                state.errorMessage = message
-                return .none
-            case let .setSuccessMessage(message):
-                state.successMessage = message
                 return .none
             default:
                 return .none
@@ -229,13 +195,11 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 await send(.deepLinkArchiveLoaded(cache.toArchiveItem(), cached: true))
                 return
             }
-            do {
-                let archive = try await service.retrieveItemMetadata(id: id)
-                await send(.deepLinkArchiveLoaded(archive, cached: false))
-            } catch {
-                logger.error("failed to open archive from link. id=\(id) \(error)")
-                await send(.setErrorMessage(String(localized: "error.deeplink.archive")))
-            }
+            let archive = try await service.retrieveItemMetadata(id: id)
+            await send(.deepLinkArchiveLoaded(archive, cached: false))
+        } catch: { error, _ in
+            logger.error("failed to open archive from link. id=\(id) \(error)")
+            await notificationBanner.showError(String(localized: "error.deeplink.archive"))
         }
     }
 
@@ -282,26 +246,6 @@ struct ContentView: View {
             }
             .onOpenURL { url in
                 store.send(.openURL(url))
-            }
-            .onChange(of: store.errorMessage) {
-                if !store.errorMessage.isEmpty {
-                    showNotificationBanner(
-                        title: String(localized: "error"),
-                        subtitle: store.errorMessage,
-                        style: .danger
-                    )
-                    store.send(.setErrorMessage(""))
-                }
-            }
-            .onChange(of: store.successMessage) {
-                if !store.successMessage.isEmpty {
-                    showNotificationBanner(
-                        title: String(localized: "success"),
-                        subtitle: store.successMessage,
-                        style: .success
-                    )
-                    store.send(.setSuccessMessage(""))
-                }
             }
     }
 }
