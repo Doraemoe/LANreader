@@ -101,7 +101,7 @@ import Logging
         case collectionScrollEnded
         case sliderPreview(ReaderSliderPreviewFeature.Action)
         case setThumbnail
-        case finishThumbnailLoading
+        case finishThumbnailLoading(updatedArchiveId: String?)
         case setError(String)
         case setSuccess(String)
         case downloadPages
@@ -238,10 +238,11 @@ import Logging
                 return .none
             case .setThumbnail:
                 return setThumbnail(state: &state)
-            case .finishThumbnailLoading:
+            case let .finishThumbnailLoading(updatedArchiveId):
                 state.settingThumbnail = false
-                guard let currentArchive = state.allArchives[id: state.currentArchiveId] else { return .none }
-                currentArchive.withLock { $0.refresh = true }
+                if updatedArchiveId != nil {
+                    state.successMessage = String(localized: "archive.thumbnail.set")
+                }
                 return .none
             case let .setSuccess(message):
                 state.successMessage = message
@@ -556,7 +557,6 @@ private extension ArchiveReaderFeature {
         }
         return persistReadProgress(
             pageNumber: pageNumber,
-            isTank: isTank,
             shouldClearNewFlag: shouldClearNewFlag,
             state: state
         )
@@ -564,7 +564,6 @@ private extension ArchiveReaderFeature {
 
     func persistReadProgress(
         pageNumber: Int,
-        isTank: Bool,
         shouldClearNewFlag: Bool,
         state: State
     ) -> Effect<Action> {
@@ -579,15 +578,9 @@ private extension ArchiveReaderFeature {
         let progressEffect: Effect<Action> = .run(priority: .background) { [state] _ in
             try await clock.sleep(for: .seconds(0.5))
             if state.serverProgress {
-                if isTank {
-                    _ = try await service.updateTankoubonReadProgress(
-                        id: state.currentArchiveId, progress: pageNumber
-                    )
-                } else {
-                    _ = try await service.updateArchiveReadProgress(
-                        id: state.currentArchiveId, progress: pageNumber
-                    )
-                }
+                try await service.updateItemReadProgress(
+                    id: state.currentArchiveId, progress: pageNumber
+                )
             }
         } catch: { [state] error, _ in
             logger.error("failed to update archive progress. id=\(state.currentArchiveId) \(error)")
@@ -609,16 +602,9 @@ private extension ArchiveReaderFeature {
             return .none
         }
         let pageNumber = currentPage.pageNumber
-        let isTank = state.currentArchiveId.isTankoubonArchiveId
-        return .run { [id = state.currentArchiveId, pageNumber, isTank] send in
-            let thumbnailData: Data?
-            if isTank {
-                _ = try await service.updateTankoubonThumbnail(id: id, page: pageNumber)
-                thumbnailData = try await service.retrieveTankoubonThumbnail(id: id)
-            } else {
-                _ = try await service.updateArchiveThumbnail(id: id, page: pageNumber)
-                thumbnailData = try await service.retrieveArchiveThumbnail(id: id)
-            }
+        return .run { [id = state.currentArchiveId, pageNumber] send in
+            try await service.updateItemThumbnail(id: id, page: pageNumber)
+            let thumbnailData = try await service.retrieveItemThumbnail(id: id)
             guard let thumbnailData else {
                 throw ArchiveReaderError.thumbnailUnavailableAfterUpdate
             }
@@ -628,13 +614,11 @@ private extension ArchiveReaderFeature {
                 lastUpdate: Date()
             )
             try database.saveArchiveThumbnail(&archiveThumbnail)
-            let successMessage = String(localized: "archive.thumbnail.set")
-            await send(.setSuccess(successMessage))
-            await send(.finishThumbnailLoading)
+            await send(.finishThumbnailLoading(updatedArchiveId: id))
         } catch: { [id = state.currentArchiveId] error, send in
             logger.error("Failed to set current page as thumbnail. id=\(id) \(error)")
             await send(.setError(error.localizedDescription))
-            await send(.finishThumbnailLoading)
+            await send(.finishThumbnailLoading(updatedArchiveId: nil))
         }
     }
 

@@ -1170,14 +1170,9 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.setThumbnail) {
             $0.settingThumbnail = true
         }
-        await store.receive(.setSuccess(String(localized: "archive.thumbnail.set"))) {
-            $0.successMessage = String(localized: "archive.thumbnail.set")
-        }
-        await store.receive(.finishThumbnailLoading) {
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: archiveId)) {
             $0.settingThumbnail = false
-            $0.allArchives[id: archiveId]?.withLock {
-                $0.refresh = true
-            }
+            $0.successMessage = String(localized: "archive.thumbnail.set")
         }
 
         let savedThumbnail = try database.readArchiveThumbnail(archiveId)
@@ -1206,18 +1201,82 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.setThumbnail) {
             $0.settingThumbnail = true
         }
-        await store.receive(.setSuccess(String(localized: "archive.thumbnail.set"))) {
-            $0.successMessage = String(localized: "archive.thumbnail.set")
-        }
-        await store.receive(.finishThumbnailLoading) {
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: tankId)) {
             $0.settingThumbnail = false
-            $0.allArchives[id: tankId]?.withLock {
-                $0.refresh = true
-            }
+            $0.successMessage = String(localized: "archive.thumbnail.set")
         }
 
         let savedThumbnail = try database.readArchiveThumbnail(tankId)
         XCTAssertEqual(savedThumbnail?.thumbnail, thumbnailData)
+    }
+
+    @MainActor
+    func testSetThumbnailFailureKeepsUpdatedArchiveIdNil() async throws {
+        configureReaderDefaults()
+        try await configureTestServer()
+
+        let archiveId = "archive"
+        stub(condition: isHost("localhost")
+            && isPath("/api/archives/\(archiveId)/thumbnail")
+            && isMethodPUT()) { @Sendable _ in
+            HTTPStubsResponse(data: Data(), statusCode: 500, headers: nil)
+        }
+
+        var initialState = makeState(archiveId: archiveId)
+        initialState.pages = makePageStates(count: 2, archiveId: archiveId)
+
+        let store = makeTestStore(initialState: initialState)
+        store.exhaustivity = .off
+        await store.send(.setThumbnail) {
+            $0.settingThumbnail = true
+        }
+        await store.receive(\.setError)
+        await store.receive(.finishThumbnailLoading(updatedArchiveId: nil)) {
+            $0.settingThumbnail = false
+        }
+        XCTAssertFalse(store.state.errorMessage.isEmpty)
+        XCTAssertTrue(store.state.successMessage.isEmpty)
+    }
+
+    @MainActor
+    func testFinishThumbnailLoadingRefreshesMatchingGridNonceAcrossTabs() async throws {
+        let fixture = makeThumbnailRefreshAppState(targetId: "arc-target", otherId: "arc-other")
+        let store = TestStore(initialState: fixture.state) { AppFeature() }
+
+        await store.send(.library(.path(.element(
+            id: fixture.readerID, action: .reader(.finishThumbnailLoading(updatedArchiveId: nil))
+        ))))
+
+        await store.send(.library(.path(.element(
+            id: fixture.readerID, action: .reader(.finishThumbnailLoading(updatedArchiveId: "arc-target"))
+        )))) {
+            $0.library.archiveList.refreshThumbnail(id: "arc-target")
+            $0.search.root.archiveList.refreshThumbnail(id: "arc-target")
+            $0.category.path[id: fixture.categoryID, case: \.categoryArchives]?
+                .archiveList.refreshThumbnail(id: "arc-target")
+            $0.search.path[id: fixture.searchID, case: \.search]?
+                .archiveList.refreshThumbnail(id: "arc-target")
+            $0.library.path[id: fixture.cacheID, case: \.cache]?.archives[id: "arc-target"]?.nonce = 1
+            $0.library.path[id: fixture.readerID, case: \.reader]?
+                .successMessage = String(localized: "archive.thumbnail.set")
+        }
+        XCTAssertEqual(store.state.library.archiveList.archives[id: "arc-target"]?.nonce, 1)
+        XCTAssertEqual(store.state.library.archiveList.archives[id: "arc-other"]?.nonce, 0)
+        XCTAssertEqual(store.state.search.root.archiveList.archivesToDisplay[id: "arc-target"]?.nonce, 1)
+        XCTAssertEqual(
+            store.state.category.path[id: fixture.categoryID, case: \.categoryArchives]?
+                .archiveList.archives[id: "arc-target"]?.nonce,
+            1
+        )
+        XCTAssertEqual(
+            store.state.search.path[id: fixture.searchID, case: \.search]?
+                .archiveList.archivesToDisplay[id: "arc-other"]?.nonce,
+            0
+        )
+        XCTAssertEqual(
+            store.state.library.path[id: fixture.cacheID, case: \.cache]?.archives[id: "arc-other"]?.nonce,
+            0
+        )
     }
 
     @MainActor
@@ -4610,6 +4669,59 @@ private func makeSplitPageStates(
                 pageMode: .normal
             )
         ]
+    )
+}
+
+private struct ThumbnailRefreshAppFixture {
+    let state: AppFeature.State
+    let readerID: StackElementID
+    let cacheID: StackElementID
+    let categoryID: StackElementID
+    let searchID: StackElementID
+}
+
+@MainActor
+private func makeThumbnailRefreshAppState(
+    targetId: String,
+    otherId: String
+) -> ThumbnailRefreshAppFixture {
+    let target = Shared(value: makeArchive(id: targetId))
+    let other = Shared(value: makeArchive(id: otherId))
+    let grids: IdentifiedArrayOf<GridFeature.State> = [
+        GridFeature.State(archive: target),
+        GridFeature.State(archive: other)
+    ]
+
+    var state = AppFeature.State()
+    state.destination = nil
+    state.library.archiveList.archives = grids
+    state.library.archiveList.archivesToDisplay = grids
+    state.search.root.archiveList.archives = grids
+    state.search.root.archiveList.archivesToDisplay = grids
+
+    var categoryList = ArchiveListFeature.State(
+        filter: SearchFilter(category: "c1", filter: nil), loadOnAppear: false, currentTab: .category
+    )
+    categoryList.archives = grids
+    categoryList.archivesToDisplay = grids
+    state.category.path.append(.categoryArchives(
+        CategoryArchiveListFeature.State(id: "c1", name: "C", archiveList: categoryList)
+    ))
+    let categoryID = state.category.path.ids.last!
+
+    var searchState = SearchFeature.State(keyword: "k")
+    searchState.archiveList.archives = grids
+    searchState.archiveList.archivesToDisplay = grids
+    state.search.path.append(.search(searchState))
+    let searchID = state.search.path.ids.last!
+
+    state.library.path.append(.cache(CacheFeature.State(archives: grids)))
+    let cacheID = state.library.path.ids.last!
+    state.library.path.append(.reader(ArchiveReaderFeature.State(currentArchiveId: targetId, allArchives: [target])))
+    let readerID = state.library.path.ids.last!
+
+    return ThumbnailRefreshAppFixture(
+        state: state, readerID: readerID, cacheID: cacheID, categoryID: categoryID, searchID: searchID
     )
 }
 // swiftlint:enable type_body_length file_length

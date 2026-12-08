@@ -173,6 +173,17 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                     logger.error("failed to queue url to download. url=\(url) \(error)")
                     await send(.setErrorMessage(error.localizedDescription))
                 }
+            case let .library(.path(.element(
+                id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+            ))),
+                let .category(.path(.element(
+                    id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+                ))),
+                let .search(.path(.element(
+                    id: _, action: .reader(.finishThumbnailLoading(updatedArchiveId: .some(id)))
+                ))):
+                refreshThumbnail(archiveId: id, state: &state)
+                return .none
             case let .setErrorMessage(message):
                 state.errorMessage = message
                 return .none
@@ -219,11 +230,7 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
                 return
             }
             do {
-                let archive = if id.isTankoubonArchiveId {
-                    try await tankoubonArchiveItem(id: id)
-                } else {
-                    try await service.retrieveArchiveMetadata(id: id).toArchiveItem()
-                }
+                let archive = try await service.retrieveItemMetadata(id: id)
                 await send(.deepLinkArchiveLoaded(archive, cached: false))
             } catch {
                 logger.error("failed to open archive from link. id=\(id) \(error)")
@@ -232,18 +239,12 @@ func notificationBannerEdgeInsets(safeAreaInsets: UIEdgeInsets) -> UIEdgeInsets 
         }
     }
 
-    private func tankoubonArchiveItem(id: String) async throws -> ArchiveItem {
-        let tankoubon = try await service.retrieveFullTankoubon(id: id).result
-        return ArchiveItem(
-            id: tankoubon.id,
-            name: tankoubon.name ?? "",
-            extension: "",
-            tags: tankoubon.tags ?? "",
-            isNew: false,
-            progress: tankoubon.progress ?? 0,
-            pagecount: tankoubon.fullData?.reduce(0) { $0 + $1.pagecount } ?? 0,
-            dateAdded: nil
-        )
+    private func refreshThumbnail(archiveId: String, state: inout State) {
+        state.library.archiveList.refreshThumbnail(id: archiveId)
+        state.search.root.archiveList.refreshThumbnail(id: archiveId)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.library.path)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.category.path)
+        refreshThumbnailInPath(archiveId: archiveId, in: &state.search.path)
     }
 
     @Reducer

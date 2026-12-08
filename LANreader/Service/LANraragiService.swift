@@ -535,6 +535,55 @@ extension LANraragiService {
     func retrieveStampedPages(id: String) async throws -> ArchiveStampedPagesResponse {
         try await decodable(session.request("\(url)/api/archives/\(id)/stamps", method: .get))
     }
+
+    func retrieveItemThumbnail(id: String) async throws -> Data? {
+        if id.isTankoubonArchiveId {
+            try await retrieveTankoubonThumbnail(id: id)
+        } else {
+            try await retrieveArchiveThumbnail(id: id)
+        }
+    }
+
+    func updateItemThumbnail(id: String, page: Int) async throws {
+        if id.isTankoubonArchiveId {
+            _ = try await updateTankoubonThumbnail(id: id, page: page)
+        } else {
+            _ = try await updateArchiveThumbnail(id: id, page: page)
+        }
+    }
+
+    func updateItemReadProgress(id: String, progress: Int) async throws {
+        if id.isTankoubonArchiveId {
+            _ = try await updateTankoubonReadProgress(id: id, progress: progress)
+        } else {
+            _ = try await updateArchiveReadProgress(id: id, progress: progress)
+        }
+    }
+
+    func deleteItem(id: String) async throws -> GenericSuccessResponse {
+        if id.isTankoubonArchiveId {
+            try await deleteTankoubon(id: id)
+        } else {
+            try await deleteArchive(id: id)
+        }
+    }
+
+    func retrieveItemMetadata(id: String) async throws -> ArchiveItem {
+        guard id.isTankoubonArchiveId else {
+            return try await retrieveArchiveMetadata(id: id).toArchiveItem()
+        }
+        let tankoubon = try await retrieveFullTankoubon(id: id).result
+        return ArchiveItem(
+            id: tankoubon.id,
+            name: tankoubon.name ?? "",
+            extension: "",
+            tags: tankoubon.tags ?? "",
+            isNew: false,
+            progress: tankoubon.progress ?? 0,
+            pagecount: tankoubon.fullData?.reduce(0) { $0 + $1.pagecount } ?? 0,
+            dateAdded: nil
+        )
+    }
 }
 
 final class AuthInterceptor: RequestInterceptor, Sendable {

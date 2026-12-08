@@ -25,7 +25,6 @@ import GRDBQuery
     public enum Action: Equatable {
         case load(Bool)
         case increaseNonce
-        case finishRefreshArchive
     }
 
     @Dependency(\.lanraragiService) var service
@@ -40,12 +39,8 @@ import GRDBQuery
                 if !force && exists == true {
                     return .none
                 }
-                return .run(priority: .utility) { [id = state.id, isTank = state.id.isTankoubonArchiveId] send in
-                    let thumbnailData = if isTank {
-                        try await service.retrieveTankoubonThumbnail(id: id)
-                    } else {
-                        try await service.retrieveArchiveThumbnail(id: id)
-                    }
+                return .run(priority: .utility) { [id = state.id] send in
+                    let thumbnailData = try await service.retrieveItemThumbnail(id: id)
                     guard let thumbnailData else {
                         return
                     }
@@ -61,11 +56,6 @@ import GRDBQuery
                 }
             case .increaseNonce:
                 state.nonce += 1
-                return .none
-            case .finishRefreshArchive:
-                state.$archive.withLock {
-                    $0.refresh = false
-                }
                 return .none
             }
         }
@@ -103,12 +93,6 @@ struct ArchiveGridV2: View {
         .padding(2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .onChange(of: store.archive.refresh) { _, newValue in
-            if newValue {
-                store.send(.increaseNonce)
-                store.send(.finishRefreshArchive)
-            }
-        }
     }
 
     private var bottomGradient: some View {
