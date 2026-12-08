@@ -163,7 +163,6 @@ class UIArchiveListViewController: UIViewController {
 
         observeListContentAndDisplay()
         observeReloadTriggers()
-        observeStatusBanners()
     }
 
     private func observeListContentAndDisplay() {
@@ -232,23 +231,6 @@ class UIArchiveListViewController: UIViewController {
             // The two modes hold different slices of the result set, so reload from the top.
             guard let previous, previous != paginate else { return }
             reloadFromFirstPage()
-        }
-    }
-
-    private func observeStatusBanners() {
-        observe { [weak self] in
-            guard let self else { return }
-            let message = store.errorMessage
-            guard !message.isEmpty else { return }
-            showNotificationBanner(title: String(localized: "error"), subtitle: message, style: .danger)
-            store.send(.setErrorMessage(""))
-        }
-        observe { [weak self] in
-            guard let self else { return }
-            let message = store.successMessage
-            guard !message.isEmpty else { return }
-            showNotificationBanner(title: String(localized: "success"), subtitle: message, style: .success)
-            store.send(.setSuccessMessage(""))
         }
     }
 

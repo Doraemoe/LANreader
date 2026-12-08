@@ -155,8 +155,10 @@ final class CacheDownloadTests: LANreaderTestCase {
         stub(condition: isHost("localhost") && isPath("/api/archives/\(id)/files")) { @Sendable _ in
             HTTPStubsResponse(error: URLError(.notConnectedToInternet))
         }
+        let recorder = NotificationBannerRecorder()
         let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
             $0.lanraragiService = Self.makeService()
+            $0.notificationBanner = recorder.client
         }
         store.timeout = .seconds(5)
         store.exhaustivity = .off
@@ -166,7 +168,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         XCTAssertEqual(store.state.downloading[id]?.current, 1)
         XCTAssertEqual(store.state.failedDownloads, [id])
         XCTAssertTrue(store.state.retryingDownloads.isEmpty)
-        XCTAssertFalse(store.state.errorMessage.isEmpty)
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
     }
 
     @MainActor

@@ -242,7 +242,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var page = PageFeature.State(archiveId: "archive", pageId: "page", pageNumber: 1, pageMode: .normal)
         page.imageLoaded = true
         initialState.pages = [page]
-        let store = makeTestStore(initialState: initialState)
+        let recorder = NotificationBannerRecorder()
+        let store = makeTestStore(initialState: initialState) {
+            $0.notificationBanner = recorder.client
+        }
         store.exhaustivity = .off(showSkippedAssertions: false)
 
         await store.send(.createStampRequested(pageId: page.id, position: position))
@@ -257,7 +260,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         }
         await store.finish()
         XCTAssertEqual(store.state.pages[id: page.id]?.stamps, [stamp])
-        XCTAssertTrue(store.state.errorMessage.isEmpty)
+        XCTAssertTrue(recorder.errorMessages.isEmpty)
     }
 
     @MainActor
@@ -1163,8 +1166,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var initialState = makeState(archiveId: archiveId)
         initialState.pages = makePageStates(count: 3, archiveId: archiveId)
         initialState.currentPageIndex = 1
+        let recorder = NotificationBannerRecorder()
         let store = makeTestStore(initialState: initialState) {
             $0.appDatabase = database
+            $0.notificationBanner = recorder.client
         }
 
         await store.send(.setThumbnail) {
@@ -1172,8 +1177,9 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         }
         await store.receive(.finishThumbnailLoading(updatedArchiveId: archiveId)) {
             $0.settingThumbnail = false
-            $0.successMessage = String(localized: "archive.thumbnail.set")
         }
+        await store.finish()
+        XCTAssertEqual(recorder.successMessages, [String(localized: "archive.thumbnail.set")])
 
         let savedThumbnail = try database.readArchiveThumbnail(archiveId)
         XCTAssertEqual(savedThumbnail?.thumbnail, thumbnailData)
@@ -1194,8 +1200,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var initialState = makeState(archiveId: tankId)
         initialState.pages = makePageStates(archiveId: tankId, sourceArchives: sourceArchives)
         initialState.currentPageIndex = 2
+        let recorder = NotificationBannerRecorder()
         let store = makeTestStore(initialState: initialState) {
             $0.appDatabase = database
+            $0.notificationBanner = recorder.client
         }
 
         await store.send(.setThumbnail) {
@@ -1203,8 +1211,9 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         }
         await store.receive(.finishThumbnailLoading(updatedArchiveId: tankId)) {
             $0.settingThumbnail = false
-            $0.successMessage = String(localized: "archive.thumbnail.set")
         }
+        await store.finish()
+        XCTAssertEqual(recorder.successMessages, [String(localized: "archive.thumbnail.set")])
 
         let savedThumbnail = try database.readArchiveThumbnail(tankId)
         XCTAssertEqual(savedThumbnail?.thumbnail, thumbnailData)
@@ -1225,23 +1234,31 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var initialState = makeState(archiveId: archiveId)
         initialState.pages = makePageStates(count: 2, archiveId: archiveId)
 
-        let store = makeTestStore(initialState: initialState)
+        let recorder = NotificationBannerRecorder()
+        let store = makeTestStore(initialState: initialState) {
+            $0.notificationBanner = recorder.client
+        }
         store.exhaustivity = .off
         await store.send(.setThumbnail) {
             $0.settingThumbnail = true
         }
-        await store.receive(\.setError)
         await store.receive(.finishThumbnailLoading(updatedArchiveId: nil)) {
             $0.settingThumbnail = false
         }
-        XCTAssertFalse(store.state.errorMessage.isEmpty)
-        XCTAssertTrue(store.state.successMessage.isEmpty)
+        await store.finish()
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
+        XCTAssertTrue(recorder.successMessages.isEmpty)
     }
 
     @MainActor
     func testFinishThumbnailLoadingRefreshesMatchingGridNonceAcrossTabs() async throws {
         let fixture = makeThumbnailRefreshAppState(targetId: "arc-target", otherId: "arc-other")
-        let store = TestStore(initialState: fixture.state) { AppFeature() }
+        let recorder = NotificationBannerRecorder()
+        let store = TestStore(initialState: fixture.state) {
+            AppFeature()
+        } withDependencies: {
+            $0.notificationBanner = recorder.client
+        }
 
         await store.send(.library(.path(.element(
             id: fixture.readerID, action: .reader(.finishThumbnailLoading(updatedArchiveId: nil))
@@ -1257,9 +1274,9 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
             $0.search.path[id: fixture.searchID, case: \.search]?
                 .archiveList.refreshThumbnail(id: "arc-target")
             $0.library.path[id: fixture.cacheID, case: \.cache]?.archives[id: "arc-target"]?.nonce = 1
-            $0.library.path[id: fixture.readerID, case: \.reader]?
-                .successMessage = String(localized: "archive.thumbnail.set")
         }
+        await store.finish()
+        XCTAssertEqual(recorder.successMessages, [String(localized: "archive.thumbnail.set")])
         XCTAssertEqual(store.state.library.archiveList.archives[id: "arc-target"]?.nonce, 1)
         XCTAssertEqual(store.state.library.archiveList.archives[id: "arc-other"]?.nonce, 0)
         XCTAssertEqual(store.state.search.root.archiveList.archivesToDisplay[id: "arc-target"]?.nonce, 1)
@@ -1372,8 +1389,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         var initialState = makeState(isNew: true)
         initialState.pages = makePageStates(count: 4)
         initialState.$serverProgress = SharedReader(value: true)
+        let recorder = NotificationBannerRecorder()
         let store = makeTestStore(initialState: initialState) {
             $0.continuousClock = clock
+            $0.notificationBanner = recorder.client
         }
 
         await store.send(.visiblePageChanged(1)) {
@@ -1394,7 +1413,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await fulfillment(of: [progressUpdated], timeout: 5)
         await store.finish()
         XCTAssertFalse(store.state.allArchives[id: "archive"]!.wrappedValue.isNew)
-        XCTAssertTrue(store.state.errorMessage.isEmpty)
+        XCTAssertTrue(recorder.errorMessages.isEmpty)
     }
 
     @MainActor
@@ -3086,8 +3105,6 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         XCTAssertFalse(state.fromStart)
         XCTAssertNil(state.scrollRequest)
         XCTAssertNil(state.lastAutoPageIndex)
-        XCTAssertEqual(state.errorMessage, "")
-        XCTAssertEqual(state.successMessage, "")
         XCTAssertEqual(state.sliderPreview, ReaderSliderPreviewFeature.State())
         XCTAssertNil(state.spreadAnchorPageIndex)
         XCTAssertFalse(state.collectionScrolling)
@@ -3324,14 +3341,19 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
     @MainActor
     func testChildFeatureErrorsPropagateToReaderErrorMessage() async {
         configureReaderDefaults()
-        let store = makeTestStore(initialState: makeState())
+        let recorder = NotificationBannerRecorder()
+        var initialState = makeState()
+        initialState.controlUiHidden = true
+        let store = makeTestStore(initialState: initialState) {
+            $0.notificationBanner = recorder.client
+        }
 
         await store.send(.chapter(.delegate(.errorOccurred("chapter error")))) {
-            $0.errorMessage = "chapter error"
+            $0.controlUiHidden = false
         }
-        await store.send(.stamp(.delegate(.errorOccurred("stamp error")))) {
-            $0.errorMessage = "stamp error"
-        }
+        await store.send(.stamp(.delegate(.errorOccurred("stamp error"))))
+        await store.finish()
+        XCTAssertEqual(recorder.errorMessages, ["chapter error", "stamp error"])
     }
 
     @MainActor
@@ -4464,8 +4486,6 @@ private func makeDirtyReaderState() -> ArchiveReaderFeature.State {
     state.fromStart = true
     state.scrollRequest = ScrollRequest(targetPageIndex: 2, source: .slider, animated: false)
     state.lastAutoPageIndex = 1
-    state.errorMessage = "error"
-    state.successMessage = "success"
     state.sliderPreview.draftIndex = 1
     state.sliderPreview.dragging = true
     state.sliderPreview.previewVisible = true

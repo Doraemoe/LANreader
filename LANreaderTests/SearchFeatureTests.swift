@@ -621,7 +621,8 @@ final class SearchTabNavigationTests: LANreaderTestCase {
         ) { @Sendable _ in HTTPStubsResponse(data: Data("{}".utf8), statusCode: 200, headers: nil) }
 
         let archive = makeSearchTestArchive(id: "arc1", name: "First", tags: "artist:e auo")
-        let store = try makeSearchTabTestStore(initialArchives: [])
+        let recorder = NotificationBannerRecorder()
+        let store = try makeSearchTabTestStore(initialArchives: [], notificationBanner: recorder.client)
         defer { store.state.root.archiveList.$archiveItems.withLock { $0 = [] } }
 
         await store.send(.root(.archiveList(.populateArchives([archive], 1, false))))
@@ -651,7 +652,8 @@ final class SearchTabNavigationTests: LANreaderTestCase {
             action: .details(.binding(.set(\.editableTags, updatedTags)))
         )))
         await store.send(.path(.element(id: nestedDetailsID, action: .details(.updateArchiveMetadata))))
-        await store.receive(\.path[id: nestedDetailsID].details.setSuccessMessage, timeout: .seconds(5))
+        await store.finish(timeout: .seconds(5))
+        XCTAssertEqual(recorder.successMessages, [String(localized: "archive.metadata.update.success")])
 
         await store.send(.path(.popFrom(id: tagSearchID)))
         guard case let .details(staleDetails) = store.state.path[id: detailsID] else {
@@ -722,7 +724,10 @@ final class SearchTabNavigationTests: LANreaderTestCase {
 }
 
 @MainActor
-private func makeSearchTabTestStore(initialArchives: [ArchiveItem]) throws -> TestStoreOf<SearchTabFeature> {
+private func makeSearchTabTestStore(
+    initialArchives: [ArchiveItem],
+    notificationBanner: NotificationBannerClient? = nil
+) throws -> TestStoreOf<SearchTabFeature> {
     let database = try AppDatabase(DatabaseQueue())
     var initialState = SearchTabFeature.State()
     initialState.root.archiveList.archivesToDisplay = IdentifiedArray(
@@ -732,6 +737,9 @@ private func makeSearchTabTestStore(initialArchives: [ArchiveItem]) throws -> Te
         SearchTabFeature()
     } withDependencies: {
         $0.appDatabase = database
+        if let notificationBanner {
+            $0.notificationBanner = notificationBanner
+        }
     }
     store.exhaustivity = .off
     return store

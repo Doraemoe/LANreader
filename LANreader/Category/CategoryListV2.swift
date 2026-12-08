@@ -12,18 +12,18 @@ import SwiftUI
 
         var path = StackState<ArchiveFlowPath.State>()
         var showLoading = false
-        var errorMessage = ""
     }
 
     public enum Action {
         case path(StackActionOf<ArchiveFlowPath>)
         case loadCategory(Bool)
         case populateCategory([CategoryItem])
-        case setErrorMessage(String)
+        case loadCategoryFailed
         case categoryTapped(CategoryItem)
     }
 
     @Dependency(\.lanraragiService) var service
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public var body: some ReducerOf<Self> {
         Reduce { state, action in
@@ -37,7 +37,8 @@ import SwiftUI
                     await send(.populateCategory(items))
                 } catch: { error, send in
                     logger.error("failed to load category. \(error)")
-                    await send(.setErrorMessage(error.localizedDescription))
+                    await send(.loadCategoryFailed)
+                    await notificationBanner.showError(error.localizedDescription)
                 }
             case let .populateCategory(items):
                 state.$categoryItems.withLock {
@@ -45,11 +46,8 @@ import SwiftUI
                 }
                 state.showLoading = false
                 return .none
-            case let .setErrorMessage(message):
-                state.errorMessage = message
-                if !message.isEmpty {
-                    state.showLoading = false
-                }
+            case .loadCategoryFailed:
+                state.showLoading = false
                 return .none
             case let .categoryTapped(item):
                 state.path.append(
@@ -94,16 +92,6 @@ struct CategoryListV2: View {
         .task {
             if store.categoryItems.isEmpty {
                 store.send(.loadCategory(true))
-            }
-        }
-        .onChange(of: store.errorMessage) {
-            if !store.errorMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "error"),
-                    subtitle: store.errorMessage,
-                    style: .danger
-                )
-                store.send(.setErrorMessage(""))
             }
         }
         .onChange(of: store.lanraragiUrl) {

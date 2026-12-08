@@ -133,32 +133,7 @@ struct ArchiveReader: View {
             }
             guard let currentArchive = store.allArchives[id: store.currentArchiveId] else { return }
             if currentArchive.wrappedValue.extension == "rar" || currentArchive.wrappedValue.extension == "cbr" {
-                showNotificationBanner(
-                    title: String(localized: "warning"),
-                    subtitle: String(localized: "warning.file.type"),
-                    style: .warning
-                )
-            }
-        }
-        .onChange(of: store.errorMessage) {
-            if !store.errorMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "error"),
-                    subtitle: store.errorMessage,
-                    style: .danger
-                )
-                store.send(.toggleControlUi(false))
-                store.send(.setError(""))
-            }
-        }
-        .onChange(of: store.successMessage) {
-            if !store.successMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "success"),
-                    subtitle: store.successMessage,
-                    style: .success
-                )
-                store.send(.setSuccess(""))
+                store.send(.showFileTypeWarning)
             }
         }
     }

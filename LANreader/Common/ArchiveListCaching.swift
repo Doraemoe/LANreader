@@ -42,24 +42,44 @@ extension ArchiveListFeature {
         }
     }
 
-    func finishCaching(state: inout State, id: String, succeeded: Bool, error: String? = nil) {
+    func finishCaching(
+        state: inout State,
+        id: String,
+        succeeded: Bool,
+        error: String? = nil
+    ) -> EffectOf<Self> {
         guard state.batchCachingArchiveIds.remove(id) != nil else {
-            if succeeded { state.successMessage = String(localized: "archive.cache.added") }
-            if let error { state.errorMessage = error }
-            return
+            if succeeded {
+                return .run { _ in
+                    await notificationBanner.showSuccess(String(localized: "archive.cache.added"))
+                }
+            }
+            if let error {
+                return .run { _ in
+                    await notificationBanner.showError(error)
+                }
+            }
+            return .none
         }
         if let error {
             state.batchCacheErrors.insert(error)
         }
         if succeeded { state.selected.remove(id) }
         state.batchCacheHadSuccess = state.batchCacheHadSuccess || succeeded
-        guard state.batchCachingArchiveIds.isEmpty else { return }
-        if !state.batchCacheErrors.isEmpty {
-            state.errorMessage = state.batchCacheErrors.sorted().joined(separator: "\n")
-        } else if state.batchCacheHadSuccess {
-            state.successMessage = String(localized: "archive.cache.added")
-        }
+        guard state.batchCachingArchiveIds.isEmpty else { return .none }
+        let errors = state.batchCacheErrors.sorted().joined(separator: "\n")
+        let hadSuccess = state.batchCacheHadSuccess
         state.batchCacheErrors.removeAll()
         state.batchCacheHadSuccess = false
+        if !errors.isEmpty {
+            return .run { _ in
+                await notificationBanner.showError(errors)
+            }
+        } else if hadSuccess {
+            return .run { _ in
+                await notificationBanner.showSuccess(String(localized: "archive.cache.added"))
+            }
+        }
+        return .none
     }
 }

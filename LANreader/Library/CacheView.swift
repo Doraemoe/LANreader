@@ -8,7 +8,6 @@ import ComposableArchitecture
         var downloading: [String: PageProgress] = [:]
         var failedDownloads: Set<String> = []
         var retryingDownloads: Set<String> = []
-        var errorMessage: String = ""
         var isSelecting = false
         var selected: Set<String> = []
     }
@@ -26,7 +25,6 @@ import ComposableArchitecture
         case toggleSelectionMode
         case toggleSelection(String)
         case removeSelected
-        case setErrorMessage(String)
         case openReader(archiveId: String, fromStart: Bool)
     }
 
@@ -40,6 +38,7 @@ import ComposableArchitecture
     @Dependency(\.lanraragiService) var service
     @Dependency(\.cacheDownloadService) var cacheDownloadService
     @Dependency(\.imageService) var imageService
+    @Dependency(\.notificationBanner) var notificationBanner
 
     public var body: some ReducerOf<Self> {
         Reduce { state, action in
@@ -122,13 +121,15 @@ import ComposableArchitecture
             case let .retryCacheFailed(id, message):
                 state.retryingDownloads.remove(id)
                 state.failedDownloads.insert(id)
-                state.errorMessage = message
-                return .none
+                return .run { _ in
+                    await notificationBanner.showError(message)
+                }
             case let .removeCache(id):
                 let deleted = try? database.deleteCache(id)
                 if deleted != true {
-                    let errorMessage = String(localized: "archive.cache.remove.failed")
-                    return .send(.setErrorMessage(errorMessage))
+                    return .run { _ in
+                        await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
+                    }
                 }
                 state.archives.remove(id: id)
                 state.selected.remove(id)
@@ -142,9 +143,6 @@ import ComposableArchitecture
                         !state.failedDownloads.contains($0.key) && !state.retryingDownloads.contains($0.key)
                     })
                 )
-            case let .setErrorMessage(message):
-                state.errorMessage = message
-                return .none
             default:
                 return .none
             }
@@ -174,7 +172,7 @@ import ComposableArchitecture
                             await send(.removeItemFromDownloading(id))
                         } catch {
                             await send(.cacheDownloadFailed(id))
-                            await send(.setErrorMessage(error.localizedDescription))
+                            await notificationBanner.showError(error.localizedDescription)
                         }
                         inProgress.removeValue(forKey: id)
                         continue
@@ -217,16 +215,6 @@ struct CacheView: View {
                 }
             }
             .padding(.horizontal)
-        }
-        .onChange(of: store.errorMessage) {
-            if !store.errorMessage.isEmpty {
-                showNotificationBanner(
-                    title: String(localized: "error"),
-                    subtitle: store.errorMessage,
-                    style: .danger
-                )
-                store.send(.setErrorMessage(""))
-            }
         }
     }
 
