@@ -321,12 +321,11 @@ private func makeAutomaticReaderStore(
         )
     }
     state.pages = IdentifiedArray(uniqueElements: (0..<pageCount).map { index in
-        var page = PageFeature.State(
+        PageFeature.State(
             archiveId: archiveId, pageId: "\(index + 1)", pageNumber: index + 1,
-            sourceArchiveId: "source", sourcePageNumber: index + 1, pageMode: .normal, cached: true
+            sourceArchiveId: "source", sourcePageNumber: index + 1, pageMode: .normal,
+            loadState: .loaded(), cached: true
         )
-        page.imageLoaded = true
-        return page
     })
     return Store(initialState: state) { ArchiveReaderFeature() } withDependencies: {
         $0.continuousClock = ImmediateClock()

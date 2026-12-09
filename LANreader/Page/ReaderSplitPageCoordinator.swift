@@ -6,9 +6,13 @@ enum ReaderSplitPageCoordinator {
         state: inout ArchiveReaderFeature.State,
         pageIndex: Int
     ) {
-        guard state.splitImage else { return }
-        guard state.pages.indices.contains(pageIndex) else { return }
-        guard state.pages[pageIndex].pageMode == .loading else { return }
+        guard state.splitImage,
+              state.pages.indices.contains(pageIndex) else {
+            return
+        }
+        let page = state.pages[pageIndex]
+        guard page.pageMode == .normal else { return }
+        if case .loaded = page.loadState { return }
 
         state.pages[pageIndex].pendingSplitMode = if pageIndex < state.currentPageIndex {
             PageMode.trailingSplitMode(priorityLeft: state.piorityLeft)
@@ -48,8 +52,8 @@ enum ReaderSplitPageCoordinator {
         }
     }
 
-    static func setSplitSiblingsLoaded(
-        _ loaded: Bool,
+    static func setSplitSiblingsAwaitingReload(
+        _ awaiting: Bool,
         id: PageFeature.State.ID,
         state: inout ArchiveReaderFeature.State
     ) {
@@ -58,7 +62,9 @@ enum ReaderSplitPageCoordinator {
             .filter { $0.pageId == page.pageId && $0.id != id && $0.pageMode.isSplitMode }
             .map(\.id)
         for siblingId in siblingIds {
-            state.pages[id: siblingId]?.imageLoaded = loaded
+            if case let .loaded(url, _) = state.pages[id: siblingId]?.loadState {
+                state.pages[id: siblingId]?.loadState = .loaded(url, awaitingSiblingReload: awaiting)
+            }
         }
     }
 
@@ -84,22 +90,19 @@ enum ReaderSplitPageCoordinator {
         id: PageFeature.State.ID,
         state: inout ArchiveReaderFeature.State
     ) {
-        guard let current = state.pages[id: id],
+        guard var current = state.pages[id: id],
               let sourcePageIndex = state.pages.index(id: id) else {
             return
         }
 
-        let splitMode: PageMode
-        if current.pageMode.isSplitMode {
-            splitMode = current.pageMode
-        } else {
-            splitMode = current.pendingSplitMode
-                ?? PageMode.preferredSplitMode(priorityLeft: state.piorityLeft)
-        }
-
-        state.pages[id: id]?.pageMode = splitMode
-        state.pages[id: id]?.pendingSplitMode = nil
-        state.pages[id: id]?.imageLoaded = true
+        let splitMode = current.pageMode.isSplitMode
+            ? current.pageMode
+            : current.pendingSplitMode ?? PageMode.preferredSplitMode(priorityLeft: state.piorityLeft)
+        let resolvedURL: URL? = if case let .loaded(url, _) = current.loadState { url } else { nil }
+        current.pageMode = splitMode
+        current.pendingSplitMode = nil
+        current.loadState = .loaded(resolvedURL)
+        state.pages[id: id] = current
 
         insertSplitSibling(
             for: current,
@@ -118,6 +121,18 @@ enum ReaderSplitPageCoordinator {
         state: inout ArchiveReaderFeature.State
     ) {
         guard let siblingMode = splitMode.splitSiblingMode else { return }
+        if let existingSiblingId = state.pages.first(where: {
+            $0.pageId == current.pageId && $0.id != sourceId
+        })?.id,
+           var sibling = state.pages[id: existingSiblingId] {
+            sibling.pageMode = siblingMode
+            sibling.pendingSplitMode = nil
+            sibling.loadState = current.loadState
+            sibling.imageAspectRatio = current.imageAspectRatio
+            state.pages[id: existingSiblingId] = sibling
+            return
+        }
+
         var insertedPage = PageFeature.State(
             archiveId: state.currentArchiveId,
             pageId: current.pageId,
@@ -125,20 +140,11 @@ enum ReaderSplitPageCoordinator {
             sourceArchiveId: current.sourceArchiveId,
             sourcePageNumber: current.sourcePageNumber,
             pageMode: siblingMode,
+            loadState: current.loadState,
             cached: current.cached
         )
-        insertedPage.imageLoaded = true
         insertedPage.imageAspectRatio = current.imageAspectRatio
-        insertedPage.storedImageURL = current.storedImageURL
         insertedPage.stamps = current.stamps
-        // Match by half, not id: the original item keeps its normal id while showing a split half.
-        if let existingSiblingId = state.pages.first(where: {
-            $0.pageId == current.pageId && $0.id != sourceId && $0.pageMode == siblingMode
-        })?.id {
-            state.pages[id: existingSiblingId]?.storedImageURL = current.storedImageURL
-            state.pages[id: existingSiblingId]?.imageLoaded = true
-            return
-        }
         guard state.pages[id: insertedPage.id] == nil else { return }
 
         let leadingSplitMode = PageMode.preferredSplitMode(priorityLeft: state.piorityLeft)
@@ -154,15 +160,18 @@ enum ReaderSplitPageCoordinator {
         guard let current = state.pages[id: id] else { return }
         let canonicalId = "\(current.pageId)-\(PageMode.normal.identitySuffix)"
         let keepId = state.pages[id: canonicalId] == nil ? id : canonicalId
+        let currentURL: URL? = if case let .loaded(url, _) = current.loadState { url } else { nil }
+        let existingURL: URL? = if case let .loaded(url, _) = state.pages[id: keepId]?.loadState {
+            url
+        } else {
+            nil
+        }
 
         state.pages[id: keepId]?.pageMode = .normal
         state.pages[id: keepId]?.pendingSplitMode = nil
-        state.pages[id: keepId]?.imageLoaded = true
+        state.pages[id: keepId]?.loadState = .loaded(currentURL ?? existingURL)
         if let imageAspectRatio = current.imageAspectRatio {
             state.pages[id: keepId]?.imageAspectRatio = imageAspectRatio
-        }
-        if let storedImageURL = current.storedImageURL {
-            state.pages[id: keepId]?.storedImageURL = storedImageURL
         }
 
         state.pages.removeAll {

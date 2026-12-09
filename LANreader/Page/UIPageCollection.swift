@@ -189,11 +189,20 @@ class UIPageCollectionController: UIViewController, UICollectionViewDelegate {
         let pageCount = resolvedReadDirection != .upDown && store.doublePageLayout ? 2 : 1
         let lastIndex = min(firstIndex + pageCount, store.pages.count)
 
-        for index in firstIndex..<lastIndex where store.pages[index].pageMode == .loading {
+        for index in firstIndex..<lastIndex where shouldRequestLoad(for: store.pages[index].loadState) {
             let pageId = store.pages[index].id
             Task { [weak self] in
                 await self?.pageStore(id: pageId)?.send(.load(false)).finish()
             }
+        }
+    }
+
+    private func shouldRequestLoad(for loadState: PageLoadState) -> Bool {
+        switch loadState {
+        case .idle, .failed:
+            return true
+        case .loading, .loaded:
+            return false
         }
     }
 
@@ -817,7 +826,7 @@ extension UIPageCollectionController: UICollectionViewDataSourcePrefetching {
     ) {
         indexPaths.forEach { path in
             if let pageStore = pageStore(at: path) {
-                if pageStore.pageMode == .loading {
+                if shouldRequestLoad(for: pageStore.loadState) {
                     Task {
                         await pageStore.send(.load(false)).finish()
                     }

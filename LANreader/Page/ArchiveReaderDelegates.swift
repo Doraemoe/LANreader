@@ -28,7 +28,7 @@ extension ArchiveReaderFeature {
         guard state.canUseStamps,
               let page = state.pages[id: pageId],
               !page.cached,
-              page.imageLoaded else {
+              case .loaded(_, awaitingSiblingReload: false) = page.loadState else {
             return .none
         }
         let target = StampCreationTarget(
