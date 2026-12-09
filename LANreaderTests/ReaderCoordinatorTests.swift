@@ -22,9 +22,21 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
         XCTAssertEqual(priorityLeftBackward.pages[1].pendingSplitMode, .right)
 
         var alreadyLoaded = makeReaderState(pageCount: 3, currentPageIndex: 0, splitImage: true)
-        alreadyLoaded.pages[1].pageMode = .normal
+        alreadyLoaded.pages[1].loadState = .loaded()
         ReaderSplitPageCoordinator.preparePendingSplitMode(state: &alreadyLoaded, pageIndex: 1)
         XCTAssertNil(alreadyLoaded.pages[1].pendingSplitMode)
+
+        var reloadingSplitHalf = makeReaderState(pageCount: 3, currentPageIndex: 0, splitImage: true)
+        reloadingSplitHalf.pages[1].pageMode = .left
+        reloadingSplitHalf.pages[1].loadState = .loading()
+        ReaderSplitPageCoordinator.preparePendingSplitMode(state: &reloadingSplitHalf, pageIndex: 1)
+        XCTAssertNil(reloadingSplitHalf.pages[1].pendingSplitMode)
+
+        var failedSplitHalf = makeReaderState(pageCount: 3, currentPageIndex: 0, splitImage: true)
+        failedSplitHalf.pages[1].pageMode = .left
+        failedSplitHalf.pages[1].loadState = .failed("error")
+        ReaderSplitPageCoordinator.preparePendingSplitMode(state: &failedSplitHalf, pageIndex: 1)
+        XCTAssertNil(failedSplitHalf.pages[1].pendingSplitMode)
 
         var splitDisabled = makeReaderState(pageCount: 3, currentPageIndex: 0, splitImage: false)
         ReaderSplitPageCoordinator.preparePendingSplitMode(state: &splitDisabled, pageIndex: 1)
@@ -57,9 +69,10 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
         let originalId = state.pages[0].id
         let refreshedURL = URL(fileURLWithPath: "/tmp/archive/refreshed-1.jpg")
         state.pages[0].pageMode = .right
-        state.pages[0].storedImageURL = refreshedURL
-        var sibling = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left)
-        sibling.imageLoaded = false
+        state.pages[0].loadState = .loaded(refreshedURL)
+        state.pages[0].imageAspectRatio = 0.25
+        var sibling = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left, loadState: .failed("stale"))
+        sibling.imageAspectRatio = 0.5
         state.pages.append(sibling)
 
         ReaderSplitPageCoordinator.handleSplitResolution(
@@ -69,8 +82,37 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
         )
 
         XCTAssertEqual(state.pages.count, 2)
-        XCTAssertEqual(state.pages[id: sibling.id]?.storedImageURL, refreshedURL)
-        XCTAssertEqual(state.pages[id: sibling.id]?.imageLoaded, true)
+        XCTAssertEqual(state.pages[id: sibling.id]?.imageAspectRatio, 0.25)
+        XCTAssertEqual(state.pages[id: sibling.id]?.loadState, .loaded(refreshedURL))
+    }
+
+    func testHandleSplitResolutionUpdatesMismatchedExistingSiblingWithoutInsertingThirdPage() {
+        var state = makeReaderState(pageCount: 1, splitImage: true)
+        let originalId = state.pages[0].id
+        let refreshedURL = URL(fileURLWithPath: "/tmp/archive/refreshed-1.jpg")
+        state.pages[0].pageMode = .left
+        state.pages[0].loadState = .loaded(refreshedURL)
+        state.pages[0].imageAspectRatio = 0.4
+        let mismatchedSibling = makePage(
+            archiveId: "archive",
+            pageNumber: 1,
+            pageMode: .left,
+            loadState: .failed("stale")
+        )
+        state.pages.append(mismatchedSibling)
+
+        ReaderSplitPageCoordinator.handleSplitResolution(
+            id: originalId,
+            shouldDisplayAsSplitPages: true,
+            state: &state
+        )
+
+        XCTAssertEqual(state.pages.map(\.id), [originalId, mismatchedSibling.id])
+        XCTAssertEqual(state.pages[id: originalId]?.pageMode, .left)
+        XCTAssertEqual(state.pages[id: originalId]?.loadState, .loaded(refreshedURL))
+        XCTAssertEqual(state.pages[id: mismatchedSibling.id]?.pageMode, .right)
+        XCTAssertEqual(state.pages[id: mismatchedSibling.id]?.imageAspectRatio, 0.4)
+        XCTAssertEqual(state.pages[id: mismatchedSibling.id]?.loadState, .loaded(refreshedURL))
     }
 
     func testHandleSplitResolutionNormalizesSplitPairWhenNoLongerWide() {
@@ -78,12 +120,10 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
         let firstId = state.pages[0].id
         let storedURL = URL(fileURLWithPath: "/tmp/archive/1.jpg")
         state.pages[0].pageMode = .right
-        state.pages[0].imageLoaded = true
+        state.pages[0].loadState = .loaded(storedURL)
         state.pages[0].imageAspectRatio = 1.6
-        state.pages[0].storedImageURL = storedURL
-        var sibling = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left)
+        var sibling = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left, loadState: .loaded(storedURL))
         sibling.imageAspectRatio = 1.6
-        sibling.storedImageURL = storedURL
         state.pages.insert(sibling, at: 1)
         state.currentPageIndex = 2
 
@@ -95,28 +135,35 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
 
         XCTAssertEqual(state.pages.map(\.id), [firstId, "2-normal"])
         XCTAssertEqual(state.pages[id: firstId]?.pageMode, .normal)
+        XCTAssertEqual(state.pages[id: firstId]?.loadState, .loaded(storedURL))
         XCTAssertEqual(state.pages[id: firstId]?.imageAspectRatio, 1.6)
-        XCTAssertEqual(state.pages[id: firstId]?.storedImageURL, storedURL)
         XCTAssertEqual(state.currentPageIndex, 1)
     }
 
     func testSetSplitSiblingsLoadedOnlyUpdatesMatchingSplitSiblings() {
         var state = makeReaderState(pageCount: 2, splitImage: true)
-        var leading = makePage(archiveId: "archive", pageNumber: 1, pageMode: .right)
-        leading.imageLoaded = true
-        var trailing = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left)
-        trailing.imageLoaded = true
-        var unrelated = makePage(archiveId: "archive", pageNumber: 2, pageMode: .normal)
-        unrelated.imageLoaded = true
+        let siblingURL = URL(fileURLWithPath: "/tmp/archive/1.jpg")
+        let leading = makePage(archiveId: "archive", pageNumber: 1, pageMode: .right, loadState: .loaded(siblingURL))
+        let trailing = makePage(archiveId: "archive", pageNumber: 1, pageMode: .left, loadState: .loaded(siblingURL))
+        let unrelated = makePage(archiveId: "archive", pageNumber: 2, pageMode: .normal, loadState: .loaded(siblingURL))
         state.pages = [leading, trailing, unrelated]
 
-        ReaderSplitPageCoordinator.setSplitSiblingsLoaded(false, id: leading.id, state: &state)
-        XCTAssertEqual(state.pages[id: leading.id]?.imageLoaded, true)
-        XCTAssertEqual(state.pages[id: trailing.id]?.imageLoaded, false)
-        XCTAssertEqual(state.pages[id: unrelated.id]?.imageLoaded, true)
+        ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(true, id: leading.id, state: &state)
+        XCTAssertEqual(state.pages[id: leading.id]?.loadState, .loaded(siblingURL, awaitingSiblingReload: false))
+        XCTAssertEqual(state.pages[id: trailing.id]?.loadState, .loaded(siblingURL, awaitingSiblingReload: true))
+        XCTAssertEqual(state.pages[id: unrelated.id]?.loadState, .loaded(siblingURL, awaitingSiblingReload: false))
 
-        ReaderSplitPageCoordinator.setSplitSiblingsLoaded(true, id: leading.id, state: &state)
-        XCTAssertEqual(state.pages[id: trailing.id]?.imageLoaded, true)
+        state.pages[id: trailing.id]?.loadState = .loading()
+        ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(false, id: leading.id, state: &state)
+        XCTAssertEqual(state.pages[id: trailing.id]?.loadState, .loading())
+
+        state.pages[id: trailing.id]?.loadState = .failed("err")
+        ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(false, id: leading.id, state: &state)
+        XCTAssertEqual(state.pages[id: trailing.id]?.loadState, .failed("err"))
+
+        state.pages[id: trailing.id]?.loadState = .loaded(siblingURL, awaitingSiblingReload: true)
+        ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(false, id: leading.id, state: &state)
+        XCTAssertEqual(state.pages[id: trailing.id]?.loadState, .loaded(siblingURL, awaitingSiblingReload: false))
     }
 
     func testApplyPrimedAspectRatiosFillsOnlyUnmeasuredPagesAndUpdatesMedian() {
@@ -216,7 +263,8 @@ final class ReaderCoordinatorTests: LANreaderTestCase {
 private func makePage(
     archiveId: String = "archive",
     pageNumber: Int,
-    pageMode: PageMode = .loading
+    pageMode: PageMode = .normal,
+    loadState: PageLoadState = .idle
 ) -> PageFeature.State {
     PageFeature.State(
         archiveId: archiveId,
@@ -224,7 +272,8 @@ private func makePage(
         pageNumber: pageNumber,
         sourceArchiveId: archiveId,
         sourcePageNumber: pageNumber,
-        pageMode: pageMode
+        pageMode: pageMode,
+        loadState: loadState
     )
 }
 

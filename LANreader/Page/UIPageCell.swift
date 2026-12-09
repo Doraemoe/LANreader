@@ -39,7 +39,7 @@ enum StampOverlayPositioning {
                 horizontalPercentage: (position.horizontalPercentage - 50) * 2,
                 verticalPercentage: position.verticalPercentage
             )
-        case .loading, .normal:
+        case .normal:
             return position
         }
     }
@@ -88,8 +88,6 @@ enum StampOverlayPositioning {
             sourceHorizontal = 50 + displayedHorizontal / 2
         case .normal:
             sourceHorizontal = displayedHorizontal
-        case .loading:
-            return nil
         }
         return ArchiveStampPosition(
             horizontalPercentage: sourceHorizontal,
@@ -299,8 +297,7 @@ class UIPageCell: UICollectionViewCell {
         guard allowsStampCreation,
               let store,
               !store.cached,
-              store.imageLoaded,
-              store.errorMessage.isEmpty,
+              case .loaded(_, awaitingSiblingReload: false) = store.loadState,
               let imageSize = imageView.image?.size,
               let position = StampOverlayPositioning.sourcePosition(
                 at: location,
@@ -340,53 +337,53 @@ class UIPageCell: UICollectionViewCell {
 
     func setupObserve(store: StoreOf<PageFeature>) {
         SwiftNavigation.observe { [weak self] in
+            let loadState = store.loadState
+            let pageMode = store.pageMode
             guard let self else { return }
-            let progress = store.progress
             guard self.store === store else { return }
-            guard !store.imageLoaded else { return }
-
-            imageView.isHidden = true
-            animatedImageView.isHidden = true
-            progressView.isHidden = false
-            progressViewLabel.isHidden = false
-            progressView.progress = Float(progress)
-            progressViewLabel.text = progress > 1 ? String(localized: "translating") : String(
-                format: "%.2f%%", progress * 100)
+            self.applyLoadState(loadState, pageMode: pageMode, store: store)
         }
         .store(in: &observationTokens)
 
         observeStamps(store: store)
+    }
 
-        SwiftNavigation.observe { [weak self] in
-            let status = store.translationStatus
-            guard let self else { return }
-            guard self.store === store else { return }
-            guard !status.isEmpty else { return }
-
-            progressViewLabel.text = status
+    private func applyLoadState(
+        _ loadState: PageLoadState,
+        pageMode: PageMode,
+        store: StoreOf<PageFeature>
+    ) {
+        switch loadState {
+        case .idle, .loaded(_, awaitingSiblingReload: true):
+            showProgress(0, translationStatus: "")
+        case let .loading(progress, translationStatus):
+            showProgress(progress, translationStatus: translationStatus)
+        case let .loaded(storedImageURL, awaitingSiblingReload: false):
+            progressView.isHidden = true
+            progressViewLabel.isHidden = true
+            renderImage(store: store, storedImageURL: storedImageURL, pageMode: pageMode)
+        case let .failed(message):
+            imageView.isHidden = true
+            animatedImageView.isHidden = true
+            progressView.isHidden = true
+            progressViewLabel.isHidden = false
+            progressViewLabel.text = message
         }
-        .store(in: &observationTokens)
+    }
 
-        SwiftNavigation.observe { [weak self] in
-            let loaded = store.imageLoaded
-            let pageMode = store.pageMode
-            guard let self else { return }
-            guard self.store === store else { return }
-            guard loaded else { return }
-
-            if store.errorMessage.isEmpty {
-                progressView.isHidden = true
-                progressViewLabel.isHidden = true
-                renderImage(store: store, pageMode: pageMode)
-            } else {
-                imageView.isHidden = true
-                animatedImageView.isHidden = true
-                progressView.isHidden = true
-                progressViewLabel.isHidden = false
-                progressViewLabel.text = store.errorMessage
-            }
+    private func showProgress(_ progress: Double, translationStatus: String) {
+        imageView.isHidden = true
+        animatedImageView.isHidden = true
+        progressView.isHidden = false
+        progressViewLabel.isHidden = false
+        progressView.progress = Float(progress)
+        progressViewLabel.text = if !translationStatus.isEmpty {
+            translationStatus
+        } else if progress > 1 {
+            String(localized: "translating")
+        } else {
+            String(format: "%.2f%%", progress * 100)
         }
-        .store(in: &observationTokens)
     }
 
     private func observeStamps(store: StoreOf<PageFeature>) {
@@ -407,12 +404,16 @@ class UIPageCell: UICollectionViewCell {
         .store(in: &observationTokens)
     }
 
-    private func renderImage(store: StoreOf<PageFeature>, pageMode: PageMode) {
+    private func renderImage(
+        store: StoreOf<PageFeature>,
+        storedImageURL: URL?,
+        pageMode: PageMode
+    ) {
         animatedImageView.resetFirstFrameState()
 
         var staticImage: UIImage?
         var animatedImage: AnimatedImage?
-        if let contentPath = store.storedImageURL ?? imageService.storedImagePath(
+        if let contentPath = storedImageURL ?? imageService.storedImagePath(
             folderUrl: store.folder,
             pageNumber: "\(store.pageNumber)"
         ) {
@@ -446,7 +447,7 @@ class UIPageCell: UICollectionViewCell {
             return .left
         case .right:
             return .right
-        case .loading, .normal:
+        case .normal:
             return nil
         }
     }

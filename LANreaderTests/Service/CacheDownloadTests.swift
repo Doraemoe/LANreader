@@ -235,10 +235,12 @@ final class CacheDownloadTests: LANreaderTestCase {
         cell.configure(with: store, fitPageWidth: false, showsStamps: false,
                        onCreateStamp: { _ in }, onEditStamp: { _ in })
         await store.send(.load(true)).finish()
-        XCTAssertTrue(store.imageLoaded)
         XCTAssertEqual(store.pageMode, .normal)
-        XCTAssertTrue(store.errorMessage.isEmpty)
         let stored = try XCTUnwrap(ImageService.shared.storedImagePath(folderUrl: folder, pageNumber: "1"))
+        guard case let .loaded(loadedURL, false) = store.loadState else {
+            return XCTFail("Expected loaded state, got \(store.loadState)")
+        }
+        XCTAssertEqual(loadedURL?.standardizedFileURL, stored.standardizedFileURL)
         XCTAssertEqual(try Data(contentsOf: stored), good)
         let renderedImage = await waitForRenderedImage(in: cell)
         let expectedImage = try XCTUnwrap(UIImage(data: good)?.cgImage)
@@ -266,9 +268,11 @@ final class CacheDownloadTests: LANreaderTestCase {
         let task = await store.send(.load(true))
         await store.receive(.setError(String(localized: "archive.page.store.failed")))
         await task.finish()
-        XCTAssertEqual(store.state.pageMode, .loading)
-        XCTAssertFalse(store.state.loading)
-        XCTAssertFalse(store.state.errorMessage.isEmpty)
+        guard case let .failed(message) = store.state.loadState else {
+            return XCTFail("Expected failed state, got \(store.state.loadState)")
+        }
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertEqual(store.state.pageMode, .normal)
         XCTAssertNil(ImageService.shared.storedImagePath(folderUrl: state.folder, pageNumber: "1"))
     }
 

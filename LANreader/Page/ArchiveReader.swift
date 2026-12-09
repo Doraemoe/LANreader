@@ -257,10 +257,12 @@ import Logging
                 ReaderLayoutCoordinator.updateEstimatedPageAspectRatio(state: &state)
                 return .none
             case let .page(.element(id: id, action: .load(true))):
-                ReaderSplitPageCoordinator.setSplitSiblingsLoaded(false, id: id, state: &state)
+                state.pendingSplitResolutions.removeValue(forKey: id)
+                ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(true, id: id, state: &state)
                 return .none
             case let .page(.element(id: id, action: .setError)):
-                ReaderSplitPageCoordinator.setSplitSiblingsLoaded(true, id: id, state: &state)
+                state.pendingSplitResolutions.removeValue(forKey: id)
+                ReaderSplitPageCoordinator.setSplitSiblingsAwaitingReload(false, id: id, state: &state)
                 return .none
             case .page:
                 return .none
@@ -630,7 +632,7 @@ private extension ArchiveReaderFeature {
             return .cancel(id: CancelId.autoPage)
         } else {
             if idx >= 0 && idx < state.pages.count {
-                if !state.pages[idx].imageLoaded {
+                if !isPageSettled(state.pages[idx]) {
                     canAdvance = false
                 }
             } else {
@@ -641,7 +643,7 @@ private extension ArchiveReaderFeature {
                 && state.doublePageLayout {
                 let previousIdx = idx - 1
                 if previousIdx >= 0 && previousIdx < state.pages.count,
-                   !state.pages[previousIdx].imageLoaded {
+                   !isPageSettled(state.pages[previousIdx]) {
                     canAdvance = false
                 }
             }
@@ -657,6 +659,15 @@ private extension ArchiveReaderFeature {
             }
             await send(.autoPageTick)
         }.cancellable(id: CancelId.autoPage)
+    }
+
+    private func isPageSettled(_ page: PageFeature.State) -> Bool {
+        switch page.loadState {
+        case .loaded(_, awaitingSiblingReload: false), .failed:
+            return true
+        case .idle, .loading, .loaded(_, awaitingSiblingReload: true):
+            return false
+        }
     }
 
     func downloadPages(state: State) -> Effect<Action> {

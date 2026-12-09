@@ -246,7 +246,7 @@ class LANreaderTests: LANreaderTestCase {
         let configData = try XCTUnwrap(capturedConfigData.withLock { $0 })
         let configJSON = try JSONSerialization.jsonObject(with: configData) as? [String: Any]
         XCTAssertEqual((configJSON?["detector"] as? [String: Any])?["unclip_ratio"] as? Double, 2.3)
-        let storedURL = try XCTUnwrap(store.state.storedImageURL)
+        guard case let .loaded(storedURL?, false) = store.state.loadState else { return XCTFail("Missing URL") }
         XCTAssertEqual(try Data(contentsOf: storedURL), translatedData)
     }
 

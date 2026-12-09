@@ -2,6 +2,13 @@ import ComposableArchitecture
 import SwiftUI
 import Logging
 
+public enum PageLoadState: Equatable, Sendable {
+    case idle
+    case loading(progress: Double = 0, translationStatus: String = "")
+    case loaded(URL? = nil, awaitingSiblingReload: Bool = false)
+    case failed(String)
+}
+
 @Reducer public struct PageFeature: Sendable {
     private let logger = Logger(label: "PageFeature")
 
@@ -15,18 +22,13 @@ import Logging
         let sourcePageNumber: Int
         let suffix: String
         let pageNumber: Int
-        var loading: Bool = false
-        var progress: Double = 0
-        var errorMessage = ""
+        var loadState: PageLoadState
         var pageMode: PageMode
         var pendingSplitMode: PageMode?
         let cached: Bool
-        var imageLoaded = false
-        var translationStatus = ""
         var stamps: [ArchiveStamp] = []
         /// Aspect ratio (height / width) of the source image, measured from the image header.
         var imageAspectRatio: Double?
-        var storedImageURL: URL?
 
         public var id: String {
             "\(pageId)-\(suffix)"
@@ -49,7 +51,8 @@ import Logging
             pageNumber: Int,
             sourceArchiveId: String? = nil,
             sourcePageNumber: Int? = nil,
-            pageMode: PageMode = .loading,
+            pageMode: PageMode = .normal,
+            loadState: PageLoadState = .idle,
             cached: Bool = false
         ) {
             self.pageId = pageId
@@ -57,6 +60,7 @@ import Logging
             self.sourcePageNumber = sourcePageNumber ?? pageNumber
             self.pageNumber = pageNumber
             self.pageMode = pageMode
+            self.loadState = loadState
             self.suffix = pageMode.identitySuffix
             self.cached = cached
             let imagePath = if cached {
@@ -90,35 +94,31 @@ import Logging
         Reduce { state, action in
             switch action {
             case let .load(force):
-                guard !state.loading || force else {
-                    return .none
-                }
-                if !force, state.pageMode != .loading {
-                    state.loading = false
-                    state.imageLoaded = true
-                    return .none
+                if !force {
+                    switch state.loadState {
+                    case .loading:
+                        return .none
+                    case let .loaded(url, _):
+                        state.loadState = .loaded(url, awaitingSiblingReload: false)
+                        return .none
+                    case .idle, .failed:
+                        break
+                    }
                 }
 
-                state.loading = true
-                state.errorMessage = ""
-                state.imageLoaded = false
+                state.loadState = .loading()
 
                 if force {
-                    if state.pageMode.isSplitMode {
-                        state.pendingSplitMode = state.pageMode
-                    }
-                    state.pageMode = .loading
                     state.imageAspectRatio = nil
-                    state.storedImageURL = nil
                 } else if let normalPath = imageService.storedImagePath(
                     folderUrl: state.folder,
                     pageNumber: String(state.pageNumber)
                 ) {
-                    state.storedImageURL = normalPath
                     let shouldDisplayAsSplitPages = state.splitImage
                         && imageService.shouldSplitWideImage(imageUrl: normalPath)
                     state.imageAspectRatio = imageService.imageAspectRatio(imageUrl: normalPath)
                     return applyStoredImage(
+                        storedURL: normalPath,
                         shouldDisplayAsSplitPages: shouldDisplayAsSplitPages,
                         state: &state
                     )
@@ -222,8 +222,10 @@ import Logging
                     }
                 }
                 .cancellable(id: CancelId.imageLoad, cancelInFlight: true)
-            case let .setProgress(progres):
-                state.progress = progres
+            case let .setProgress(progress):
+                if case let .loading(_, translationStatus) = state.loadState {
+                    state.loadState = .loading(progress: progress, translationStatus: translationStatus)
+                }
                 return .none
             case let .setStoredImage(shouldDisplayAsSplitPages):
                 return applyStoredImage(
@@ -231,36 +233,32 @@ import Logging
                     state: &state
                 )
             case let .setError(message):
-                state.loading = false
-                state.imageLoaded = true
-                state.errorMessage = message
+                state.loadState = .failed(message)
                 state.pendingSplitMode = nil
-                state.storedImageURL = nil
                 return .none
             case .storedImageResolved:
                 return .none
             case let .setTranslationStatus(status):
-                state.translationStatus = status
+                if case let .loading(progress, _) = state.loadState {
+                    state.loadState = .loading(progress: progress, translationStatus: status)
+                }
                 return .none
             }
         }
     }
 
     private func applyStoredImage(
+        storedURL: URL? = nil,
         shouldDisplayAsSplitPages: Bool,
         state: inout State
     ) -> Effect<Action> {
-        state.progress = 0
-        state.loading = false
-        state.imageLoaded = true
-        if state.storedImageURL == nil {
-            state.storedImageURL = imageService.storedImagePath(
-                folderUrl: state.folder,
-                pageNumber: String(state.pageNumber)
-            )
-        }
-        if state.imageAspectRatio == nil, let storedImageURL = state.storedImageURL {
-            state.imageAspectRatio = imageService.imageAspectRatio(imageUrl: storedImageURL)
+        let resolvedURL = storedURL ?? imageService.storedImagePath(
+            folderUrl: state.folder,
+            pageNumber: String(state.pageNumber)
+        )
+        state.loadState = .loaded(resolvedURL)
+        if state.imageAspectRatio == nil, let resolvedURL {
+            state.imageAspectRatio = imageService.imageAspectRatio(imageUrl: resolvedURL)
         }
 
         if shouldDisplayAsSplitPages {
@@ -274,7 +272,6 @@ import Logging
 }
 
 public enum PageMode: String, Sendable {
-    case loading
     case left
     case right
     case normal
@@ -282,12 +279,7 @@ public enum PageMode: String, Sendable {
 
 extension PageMode {
     var identitySuffix: String {
-        switch self {
-        case .loading:
-            PageMode.normal.rawValue
-        case .left, .right, .normal:
-            rawValue
-        }
+        rawValue
     }
 
     var isSplitMode: Bool {
@@ -300,7 +292,7 @@ extension PageMode {
             return .right
         case .right:
             return .left
-        case .loading, .normal:
+        case .normal:
             return nil
         }
     }
