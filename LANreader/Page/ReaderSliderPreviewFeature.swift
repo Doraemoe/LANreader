@@ -40,17 +40,18 @@ private struct SliderPreviewTarget: Sendable {
     }
 }
 
+public enum SliderPreviewDisplay: Equatable, Sendable {
+    case image(URL)
+    case loading
+    case placeholder
+}
+
 public enum ReaderSliderPreviewFeature {
     fileprivate static let logger = Logger(label: "ReaderSliderPreviewFeature")
 
     @ObservableState
     public struct State: Equatable, Sendable {
-        var draftIndex: Int?
-        var dragging = false
-        var previewVisible = false
-        var previewPageIndex: Int?
-        var previewImageURL: URL?
-        var previewLoading = false
+        var activeDragIndex: Int?
         var thumbnailJobsById: [Int: String] = [:]
         var readyThumbnailPages: Set<Int> = []
         /// Keyed by reader page number. A page with no entry has not been tried yet.
@@ -62,17 +63,8 @@ public enum ReaderSliderPreviewFeature {
 
         public init() {}
 
-        mutating func resetDisplayState() {
-            draftIndex = nil
-            dragging = false
-            previewVisible = false
-            previewPageIndex = nil
-            previewImageURL = nil
-            previewLoading = false
-        }
-
         mutating func resetArchiveState() {
-            resetDisplayState()
+            activeDragIndex = nil
             thumbnailJobsById = [:]
             readyThumbnailPages = []
             previewStatus = [:]
@@ -88,7 +80,7 @@ public enum ReaderSliderPreviewFeature {
         case pollThumbnailJob(Int, archiveId: String)
         case thumbnailJobStatus(Int, String, BasicJobStatus)
         case thumbnailPollingFailed(Int, String)
-        case dragStarted
+        case dragStarted(Int)
         case dragChanged(Int)
         case dragEnded
         case previewFetched(pageNumber: Int, SliderPreviewFetchResult)
@@ -169,8 +161,8 @@ extension ArchiveReaderFeature {
         case let .thumbnailPollingFailed(jobId, _):
             state.sliderPreview.thumbnailJobsById[jobId] = nil
             return advanceSliderPreviews(state: &state)
-        case .dragStarted:
-            return handleSliderDragStarted(state: &state)
+        case let .dragStarted(pageIndex):
+            return handleSliderDragStarted(pageIndex, state: &state)
         case let .dragChanged(newValue):
             return handleSliderDragChanged(newValue, state: &state)
         case .dragEnded:
@@ -279,34 +271,27 @@ private extension ArchiveReaderFeature {
         }
     }
 
-    func handleSliderDragStarted(state: inout State) -> Effect<Action> {
-        state.sliderPreview.dragging = true
-        let previewIndex = ReaderPositioning.clampedPageIndex(
-            state.sliderPreview.draftIndex ?? state.currentPageIndex,
-            pageCount: state.pages.count
-        )
-        state.sliderPreview.previewVisible = !state.pages.isEmpty
-        guard !state.pages.isEmpty else { return .none }
-        return updateSliderPreview(state: &state, pageIndex: previewIndex)
+    func handleSliderDragStarted(_ newValue: Int, state: inout State) -> Effect<Action> {
+        guard !state.pages.isEmpty else {
+            state.sliderPreview.activeDragIndex = nil
+            return .none
+        }
+        return updateSliderPreview(state: &state, pageIndex: newValue)
     }
 
     func handleSliderDragChanged(_ newValue: Int, state: inout State) -> Effect<Action> {
-        guard state.sliderPreview.dragging, !state.pages.isEmpty else { return .none }
-        let targetIndex = ReaderPositioning.clampedPageIndex(newValue, pageCount: state.pages.count)
-        return updateSliderPreview(state: &state, pageIndex: targetIndex)
+        guard state.sliderPreview.activeDragIndex != nil, !state.pages.isEmpty else { return .none }
+        return updateSliderPreview(state: &state, pageIndex: newValue)
     }
 
     func handleSliderDragEnded(state: inout State) -> Effect<Action> {
-        state.sliderPreview.dragging = false
-        guard !state.pages.isEmpty else {
-            state.sliderPreview.resetDisplayState()
-            return .none
-        }
+        guard let activeDragIndex = state.sliderPreview.activeDragIndex else { return .none }
+        state.sliderPreview.activeDragIndex = nil
+        guard !state.pages.isEmpty else { return .none }
         let targetIndex = ReaderPositioning.clampedPageIndex(
-            state.sliderPreview.draftIndex ?? state.currentPageIndex,
+            activeDragIndex,
             pageCount: state.pages.count
         )
-        state.sliderPreview.resetDisplayState()
         return .send(.requestJump(targetIndex, source: .slider))
     }
 
@@ -326,24 +311,7 @@ private extension ArchiveReaderFeature {
                 state.sliderPreview.previewStatus[pageNumber] = .failed
             }
         case .networkConstrained:
-            if state.sliderPreview.previewStatus[pageNumber] == .fetching {
-                state.sliderPreview.previewStatus[pageNumber] = nil
-            }
             state.sliderPreview.prefetchStopped = true
-        }
-        if result != .networkConstrained,
-           state.sliderPreview.previewVisible,
-           let previewIndex = state.sliderPreview.previewPageIndex,
-           state.pages.indices.contains(previewIndex),
-           state.pages[previewIndex].pageNumber == pageNumber {
-            let stored = state.sliderPreview.previewStatus[pageNumber] == .stored
-            state.sliderPreview.previewImageURL = stored
-                ? ReaderSliderPreviewFeature.sliderPreviewFileURL(
-                    archiveId: state.currentArchiveId,
-                    pageNumber: pageNumber
-                )
-                : nil
-            state.sliderPreview.previewLoading = false
         }
     }
 
@@ -354,10 +322,8 @@ private extension ArchiveReaderFeature {
         }
 
         // The drag gesture reports every finger movement, so most calls land on the page already shown.
-        let pageChanged = state.sliderPreview.previewPageIndex != clampedIndex
-        state.sliderPreview.draftIndex = clampedIndex
-        state.sliderPreview.previewVisible = true
-        state.sliderPreview.previewPageIndex = clampedIndex
+        let pageChanged = state.sliderPreview.activeDragIndex != clampedIndex
+        state.sliderPreview.activeDragIndex = clampedIndex
         guard pageChanged else { return .none }
         return showSliderPreview(pageIndex: clampedIndex, state: &state)
     }
@@ -375,22 +341,14 @@ private extension ArchiveReaderFeature {
             state.sliderPreview.previewStatus[target.pageNumber] = .stored
         }
 
-        let status = state.sliderPreview.previewStatus[target.pageNumber]
-        state.sliderPreview.previewImageURL = status == .stored ? fileURL : nil
-        switch status {
-        case .stored:
-            state.sliderPreview.previewLoading = false
-            return .none
-        case .fetching:
-            state.sliderPreview.previewLoading = true
+        switch state.sliderPreview.previewStatus[target.pageNumber] {
+        case .stored, .fetching:
             return .none
         case .failed, nil:
             guard state.cached || state.sliderPreview.readyThumbnailPages.contains(target.pageNumber) else {
                 // The server has not generated this page's thumbnail yet.
-                state.sliderPreview.previewLoading = !state.sliderPreview.thumbnailJobsById.isEmpty
                 return .none
             }
-            state.sliderPreview.previewLoading = true
             return fetchForegroundSliderPreview(target, state: &state)
         }
     }
@@ -399,11 +357,10 @@ private extension ArchiveReaderFeature {
     /// and starts the background prefetch wave if none is active.
     func advanceSliderPreviews(state: inout State) -> Effect<Action> {
         var waitingPreview: Effect<Action> = .none
-        if state.sliderPreview.previewVisible,
-           let previewIndex = state.sliderPreview.previewPageIndex,
-           state.pages.indices.contains(previewIndex),
-           state.sliderPreview.previewStatus[state.pages[previewIndex].pageNumber] == nil {
-            waitingPreview = showSliderPreview(pageIndex: previewIndex, state: &state)
+        if let activeDragIndex = state.sliderPreview.activeDragIndex,
+           state.pages.indices.contains(activeDragIndex),
+           state.sliderPreview.previewStatus[state.pages[activeDragIndex].pageNumber] == nil {
+            waitingPreview = showSliderPreview(pageIndex: activeDragIndex, state: &state)
         }
         return .merge(waitingPreview, startSliderPrefetchIfNeeded(state: &state))
     }
@@ -435,8 +392,7 @@ private extension ArchiveReaderFeature {
 
     func sliderPreviewPrefetchTargets(state: State) -> [SliderPreviewTarget] {
         let anchor = ReaderPositioning.clampedPageIndex(
-            (state.sliderPreview.previewVisible ? state.sliderPreview.previewPageIndex : nil)
-                ?? state.currentPageIndex,
+            state.sliderPreview.activeDragIndex ?? state.currentPageIndex,
             pageCount: state.pages.count
         )
         var seenPages: Set<Int> = []
@@ -630,5 +586,33 @@ private extension ArchiveReaderFeature {
             result.insert(page.pageNumber)
         }
         return result
+    }
+}
+
+extension ArchiveReaderFeature.State {
+    var sliderPreviewDisplay: SliderPreviewDisplay? {
+        guard let activeDragIndex = sliderPreview.activeDragIndex, !pages.isEmpty else {
+            return nil
+        }
+        let clampedIndex = ReaderPositioning.clampedPageIndex(activeDragIndex, pageCount: pages.count)
+        let pageNumber = pages[clampedIndex].pageNumber
+        switch sliderPreview.previewStatus[pageNumber] {
+        case .stored:
+            return .image(
+                ReaderSliderPreviewFeature.sliderPreviewFileURL(
+                    archiveId: currentArchiveId,
+                    pageNumber: pageNumber
+                )
+            )
+        case .fetching:
+            return .loading
+        case .failed:
+            return .placeholder
+        case nil:
+            let waitingForThumbnailJob = !cached
+                && !sliderPreview.readyThumbnailPages.contains(pageNumber)
+                && !sliderPreview.thumbnailJobsById.isEmpty
+            return waitingForThumbnailJob ? .loading : .placeholder
+        }
     }
 }
