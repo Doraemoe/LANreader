@@ -154,7 +154,7 @@ import Logging
                     state.controlUiHidden.toggle()
                 }
                 state.lastAutoPageIndex = nil
-                state.sliderPreview.resetDisplayState()
+                state.sliderPreview.activeDragIndex = nil
                 return .cancel(id: CancelId.autoPage)
             case let .pageLayoutModeChanged(mode):
                 guard state.canToggleDoublePageLayout else { return .none }
@@ -731,7 +731,7 @@ extension ArchiveReaderFeature {
     func presentError(_ message: String, state: inout State) -> Effect<Action> {
         state.controlUiHidden = false
         state.lastAutoPageIndex = nil
-        state.sliderPreview.resetDisplayState()
+        state.sliderPreview.activeDragIndex = nil
         return .merge(
             .cancel(id: CancelId.autoPage),
             .run { _ in await notificationBanner.showError(message) }

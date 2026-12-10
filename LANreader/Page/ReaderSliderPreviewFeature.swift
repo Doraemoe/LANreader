@@ -63,12 +63,8 @@ public enum ReaderSliderPreviewFeature {
 
         public init() {}
 
-        mutating func resetDisplayState() {
-            activeDragIndex = nil
-        }
-
         mutating func resetArchiveState() {
-            resetDisplayState()
+            activeDragIndex = nil
             thumbnailJobsById = [:]
             readyThumbnailPages = []
             previewStatus = [:]
@@ -277,7 +273,7 @@ private extension ArchiveReaderFeature {
 
     func handleSliderDragStarted(_ newValue: Int, state: inout State) -> Effect<Action> {
         guard !state.pages.isEmpty else {
-            state.sliderPreview.resetDisplayState()
+            state.sliderPreview.activeDragIndex = nil
             return .none
         }
         return updateSliderPreview(state: &state, pageIndex: newValue)
@@ -290,7 +286,7 @@ private extension ArchiveReaderFeature {
 
     func handleSliderDragEnded(state: inout State) -> Effect<Action> {
         guard let activeDragIndex = state.sliderPreview.activeDragIndex else { return .none }
-        state.sliderPreview.resetDisplayState()
+        state.sliderPreview.activeDragIndex = nil
         guard !state.pages.isEmpty else { return .none }
         let targetIndex = ReaderPositioning.clampedPageIndex(
             activeDragIndex,
