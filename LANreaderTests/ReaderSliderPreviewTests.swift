@@ -148,19 +148,18 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
             initialState: state
         )
 
-        await store.send(.sliderPreview(.dragStarted)) {
-            $0.sliderPreview.dragging = true
-            $0.sliderPreview.draftIndex = 0
-            $0.sliderPreview.previewVisible = true
-            $0.sliderPreview.previewPageIndex = 0
-            $0.sliderPreview.previewLoading = true
+        await store.send(.sliderPreview(.dragStarted(0))) {
+            $0.sliderPreview.activeDragIndex = 0
             $0.sliderPreview.previewStatus = [8: .fetching]
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .loading)
         await store.receive(.sliderPreview(.previewFetched(pageNumber: 8, .stored))) {
             $0.sliderPreview.previewStatus = [8: .stored]
-            $0.sliderPreview.previewImageURL = sliderPreviewURL(archiveId: "TANK_preview", pageNumber: 8)
-            $0.sliderPreview.previewLoading = false
         }
+        XCTAssertEqual(
+            store.state.sliderPreviewDisplay,
+            .image(sliderPreviewURL(archiveId: "TANK_preview", pageNumber: 8))
+        )
         XCTAssertEqual(requestedPages.withLock { $0 }, [4])
     }
 
@@ -174,9 +173,7 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
         }
         var state = ReaderSliderPreviewFeature.State()
         state.thumbnailJobsById = [42: "archive"]
-        state.previewVisible = true
-        state.previewPageIndex = 1
-        state.previewLoading = true
+        state.activeDragIndex = 1
         let store = makePreviewTestStore(
             pages: makePreviewPages(count: 3),
             initialState: state
@@ -184,12 +181,13 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
             $0.continuousClock = ImmediateClock()
         }
         store.exhaustivity = .off(showSkippedAssertions: false)
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .loading)
 
         await store.send(.sliderPreview(.pollThumbnailJob(42, archiveId: "archive")))
         await store.receive(\.sliderPreview.thumbnailPollingFailed) {
             $0.sliderPreview.thumbnailJobsById = [:]
-            $0.sliderPreview.previewLoading = false
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .placeholder)
         await store.finish()
     }
 
@@ -339,26 +337,21 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
     func testSliderDragChangedUpdatesPreviewStateWithoutJump() async {
         let store = makePreviewTestStore(pages: makePreviewPages(count: 4), currentPageIndex: 1)
 
-        await store.send(.sliderPreview(.dragStarted)) {
-            $0.sliderPreview.dragging = true
-            $0.sliderPreview.draftIndex = 1
-            $0.sliderPreview.previewVisible = true
-            $0.sliderPreview.previewPageIndex = 1
+        await store.send(.sliderPreview(.dragStarted(1))) {
+            $0.sliderPreview.activeDragIndex = 1
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .placeholder)
 
         await store.send(.sliderPreview(.dragChanged(3))) {
-            $0.sliderPreview.draftIndex = 3
-            $0.sliderPreview.previewPageIndex = 3
+            $0.sliderPreview.activeDragIndex = 3
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .placeholder)
     }
 
     @MainActor
     func testSliderDragEndedRequestsSliderJumpAndIgnoresTrailingDragChanges() async {
         var initialState = ReaderSliderPreviewFeature.State()
-        initialState.draftIndex = 3
-        initialState.dragging = true
-        initialState.previewVisible = true
-        initialState.previewPageIndex = 3
+        initialState.activeDragIndex = 3
         let store = makePreviewTestStore(
             pages: makePreviewPages(count: 4),
             currentPageIndex: 1,
@@ -366,13 +359,9 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
         )
 
         await store.send(.sliderPreview(.dragEnded)) {
-            $0.sliderPreview.draftIndex = nil
-            $0.sliderPreview.dragging = false
-            $0.sliderPreview.previewVisible = false
-            $0.sliderPreview.previewPageIndex = nil
-            $0.sliderPreview.previewImageURL = nil
-            $0.sliderPreview.previewLoading = false
+            $0.sliderPreview.activeDragIndex = nil
         }
+        XCTAssertNil(store.state.sliderPreviewDisplay)
         await store.receive(.requestJump(3, source: .slider)) {
             $0.scrollRequest = ScrollRequest(
                 id: UUID(0),
@@ -465,14 +454,11 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
         let store = makePreviewTestStore(pages: makePreviewPages(count: 4), currentPageIndex: 1)
 
         // No server is configured, so any request fails the test.
-        await store.send(.sliderPreview(.dragStarted)) {
-            $0.sliderPreview.dragging = true
-            $0.sliderPreview.draftIndex = 1
-            $0.sliderPreview.previewVisible = true
-            $0.sliderPreview.previewPageIndex = 1
-            $0.sliderPreview.previewImageURL = previewURL
+        await store.send(.sliderPreview(.dragStarted(1))) {
+            $0.sliderPreview.activeDragIndex = 1
             $0.sliderPreview.previewStatus = [2: .stored]
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .image(previewURL))
     }
 
     /// Moving onto a page whose preview is still downloading shows a spinner instead of the last page's
@@ -490,26 +476,20 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
             initialState: state
         )
 
-        await store.send(.sliderPreview(.dragStarted)) {
-            $0.sliderPreview.dragging = true
-            $0.sliderPreview.draftIndex = 1
-            $0.sliderPreview.previewVisible = true
-            $0.sliderPreview.previewPageIndex = 1
-            $0.sliderPreview.previewImageURL = firstPreviewURL
+        await store.send(.sliderPreview(.dragStarted(1))) {
+            $0.sliderPreview.activeDragIndex = 1
             $0.sliderPreview.previewStatus = [2: .stored]
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .image(firstPreviewURL))
         await store.send(.sliderPreview(.dragChanged(2))) {
-            $0.sliderPreview.draftIndex = 2
-            $0.sliderPreview.previewPageIndex = 2
-            $0.sliderPreview.previewImageURL = nil
-            $0.sliderPreview.previewLoading = true
+            $0.sliderPreview.activeDragIndex = 2
             $0.sliderPreview.previewStatus = [2: .stored, 3: .fetching]
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .loading)
         await store.receive(.sliderPreview(.previewFetched(pageNumber: 3, .stored))) {
-            $0.sliderPreview.previewImageURL = sliderPreviewURL(pageNumber: 3)
-            $0.sliderPreview.previewLoading = false
             $0.sliderPreview.previewStatus = [2: .stored, 3: .stored]
         }
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .image(sliderPreviewURL(pageNumber: 3)))
     }
 
     /// The drag gesture reports every finger movement. Moving within one page must not restart that page's
@@ -523,15 +503,14 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
         let store = makePreviewTestStore(pages: makePreviewPages(count: 4), initialState: state)
         store.exhaustivity = .off(showSkippedAssertions: false)
 
-        await store.send(.sliderPreview(.dragStarted))
+        await store.send(.sliderPreview(.dragStarted(2)))
         for _ in 0..<5 {
             await store.send(.sliderPreview(.dragChanged(2)))
         }
         await finishPreviewPrefetch(store)
 
-        XCTAssertEqual(requestedPages.withLock { $0 }.sorted(), [1, 3])
-        XCTAssertEqual(store.state.sliderPreview.previewImageURL, sliderPreviewURL(pageNumber: 3))
-        XCTAssertFalse(store.state.sliderPreview.previewLoading)
+        XCTAssertEqual(requestedPages.withLock { $0 }, [3])
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .image(sliderPreviewURL(pageNumber: 3)))
     }
 
     /// In Low Data Mode the background downloads stop, but the page under the slider is still fetched.
@@ -563,11 +542,30 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
         XCTAssertEqual(store.state.sliderPreview.previewStatus, [:])
         XCTAssertEqual(blockedRequests.withLock { $0 }, 3)
 
-        await store.send(.sliderPreview(.dragStarted))
+        await store.send(.sliderPreview(.dragStarted(0)))
         await store.receive(.sliderPreview(.previewFetched(pageNumber: 1, .stored)))
         XCTAssertEqual(store.state.sliderPreview.previewStatus, [1: .stored])
-        XCTAssertEqual(store.state.sliderPreview.previewImageURL, sliderPreviewURL(pageNumber: 1))
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .image(sliderPreviewURL(pageNumber: 1)))
         XCTAssertEqual(blockedRequests.withLock { $0 }, 3)
+    }
+
+    @MainActor
+    func testBackgroundNetworkConstrainedDoesNotClearForegroundFetchingPreview() async {
+        var state = ReaderSliderPreviewFeature.State()
+        state.activeDragIndex = 0
+        state.readyThumbnailPages = [1]
+        state.previewStatus = [1: .fetching]
+        let store = makePreviewTestStore(
+            pages: makePreviewPages(count: 2),
+            initialState: state
+        )
+
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .loading)
+        await store.send(.sliderPreview(.previewFetched(pageNumber: 1, .networkConstrained))) {
+            $0.sliderPreview.prefetchStopped = true
+        }
+        XCTAssertEqual(store.state.sliderPreview.previewStatus, [1: .fetching])
+        XCTAssertEqual(store.state.sliderPreviewDisplay, .loading)
     }
 
     /// A cached archive makes its previews from the downloaded pages, without the server.

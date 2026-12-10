@@ -3119,10 +3119,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         }
         var readerState = makeState(progress: 2)
         readerState.pages = makeDisplayedPageStates(count: 4)
-        readerState.sliderPreview.previewVisible = true
-        readerState.sliderPreview.previewPageIndex = 1
-        readerState.sliderPreview.previewImageURL = URL(fileURLWithPath: "/tmp/preview.jpg")
-        readerState.sliderPreview.previewLoading = true
+        readerState.sliderPreview.activeDragIndex = 1
         readerState.sliderPreview.thumbnailJobsById = [42: "archive"]
         readerState.sliderPreview.readyThumbnailPages = Set([1, 2])
         readerState.sliderPreview.previewStatus = [1: .stored, 2: .fetching]
@@ -3148,7 +3145,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         guard case let .reader(coveredReader) = store.state.path[id: readerID] else {
             return XCTFail("Expected reader to remain in stack beneath details")
         }
-        XCTAssertTrue(coveredReader.sliderPreview.previewVisible)
+        XCTAssertEqual(coveredReader.sliderPreview.activeDragIndex, 1)
         XCTAssertEqual(coveredReader.sliderPreview.thumbnailJobsById, [42: "archive"])
 
         // Popping the reader from the stack cancels its in-flight polling effect automatically.
@@ -3271,19 +3268,11 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         configureReaderDefaults()
         var initialState = makeState(progress: 2)
         initialState.pages = makePageStates(count: 4)
-        initialState.sliderPreview.draftIndex = 3
-        initialState.sliderPreview.dragging = true
-        initialState.sliderPreview.previewVisible = true
-        initialState.sliderPreview.previewPageIndex = 3
+        initialState.sliderPreview.activeDragIndex = 3
         let store = makeTestStore(initialState: initialState)
 
         await store.send(.sliderPreview(.dragEnded)) {
-            $0.sliderPreview.draftIndex = nil
-            $0.sliderPreview.dragging = false
-            $0.sliderPreview.previewVisible = false
-            $0.sliderPreview.previewPageIndex = nil
-            $0.sliderPreview.previewImageURL = nil
-            $0.sliderPreview.previewLoading = false
+            $0.sliderPreview.activeDragIndex = nil
         }
         await store.receive(.requestJump(3, source: .slider)) {
             $0.scrollRequest = makeScrollRequest(
@@ -4780,12 +4769,7 @@ private func makeDirtyReaderState() -> ArchiveReaderFeature.State {
     state.fromStart = true
     state.scrollRequest = ScrollRequest(targetPageIndex: 2, source: .slider, animated: false)
     state.lastAutoPageIndex = 1
-    state.sliderPreview.draftIndex = 1
-    state.sliderPreview.dragging = true
-    state.sliderPreview.previewVisible = true
-    state.sliderPreview.previewPageIndex = 1
-    state.sliderPreview.previewImageURL = URL(fileURLWithPath: "/tmp/preview.jpg")
-    state.sliderPreview.previewLoading = true
+    state.sliderPreview.activeDragIndex = 1
     state.sliderPreview.thumbnailJobsById = [42: "archive"]
     state.sliderPreview.readyThumbnailPages = Set([1, 2])
     state.sliderPreview.previewStatus = [1: .stored, 2: .fetching]

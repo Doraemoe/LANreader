@@ -11,7 +11,7 @@ struct ReaderBottomToolbar: View {
             let isRightToLeft = store.resolvedReadDirection == .rightLeft
             let bubbleLayout = ReaderPageLayout.sliderPreviewBubbleLayout(readerSize: readerSize)
             let sliderHorizontalPadding = ReaderToolbarMetrics.sliderHorizontalPadding
-            let sliderDisplayIndex = store.sliderPreview.draftIndex ?? store.currentPageIndex
+            let sliderDisplayIndex = store.sliderPreview.activeDragIndex ?? store.currentPageIndex
             let sliderDisplayValue = Double(sliderDisplayIndex)
             let displayIndex = ReaderPositioning.clampedPageIndex(
                 sliderDisplayIndex,
@@ -27,8 +27,9 @@ struct ReaderBottomToolbar: View {
             )
 
             VStack(spacing: ReaderToolbarMetrics.previewBottomSpacing) {
-                if store.sliderPreview.previewVisible {
+                if let previewDisplay = store.sliderPreviewDisplay {
                     sliderPreviewRow(
+                        display: previewDisplay,
                         displayIndex: displayIndex,
                         sliderContext: sliderContext,
                         bubbleLayout: bubbleLayout,
@@ -49,6 +50,7 @@ struct ReaderBottomToolbar: View {
     }
 
     private func sliderPreviewRow(
+        display: SliderPreviewDisplay,
         displayIndex: Int,
         sliderContext: ReaderSliderContext,
         bubbleLayout: ReaderPageLayout.SliderPreviewBubbleLayout,
@@ -70,8 +72,7 @@ struct ReaderBottomToolbar: View {
             )
 
             SliderPreviewBubble(
-                imageURL: store.sliderPreview.previewImageURL,
-                loading: store.sliderPreview.previewLoading,
+                display: display,
                 imageHeight: bubbleLayout.imageHeight
             )
             .frame(width: bubbleLayout.width)
@@ -298,21 +299,24 @@ struct ReaderBottomToolbar: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                if !store.sliderPreview.dragging {
-                                    store.send(.sliderPreview(.dragStarted))
-                                }
-                                sendSliderDragChanged(
+                                let targetIndex = sliderPageIndex(
                                     locationX: value.location.x,
                                     sliderWidth: sliderWidth,
                                     context: context
                                 )
+                                if store.sliderPreview.activeDragIndex == nil {
+                                    store.send(.sliderPreview(.dragStarted(targetIndex)))
+                                } else {
+                                    store.send(.sliderPreview(.dragChanged(targetIndex)))
+                                }
                             }
                             .onEnded { value in
-                                sendSliderDragChanged(
+                                let targetIndex = sliderPageIndex(
                                     locationX: value.location.x,
                                     sliderWidth: sliderWidth,
                                     context: context
                                 )
+                                store.send(.sliderPreview(.dragChanged(targetIndex)))
                                 store.send(.sliderPreview(.dragEnded))
                             }
                     )
@@ -363,21 +367,17 @@ struct ReaderBottomToolbar: View {
         .accessibilityLabel(Text("archive.reader.chapters"))
     }
 
-    private func sendSliderDragChanged(
+    private func sliderPageIndex(
         locationX: CGFloat,
         sliderWidth: CGFloat,
         context: ReaderSliderContext
-    ) {
-        store.send(
-            .sliderPreview(.dragChanged(
-                SliderPreviewPositioning.pageIndex(
-                    at: locationX,
-                    sliderWidth: sliderWidth,
-                    horizontalPadding: context.horizontalPadding,
-                    sliderMaxIndex: context.maxIndex,
-                    isRightToLeft: context.isRightToLeft
-                )
-            ))
+    ) -> Int {
+        SliderPreviewPositioning.pageIndex(
+            at: locationX,
+            sliderWidth: sliderWidth,
+            horizontalPadding: context.horizontalPadding,
+            sliderMaxIndex: context.maxIndex,
+            isRightToLeft: context.isRightToLeft
         )
     }
 }
@@ -477,13 +477,11 @@ struct SliderPreviewTrackGeometry {
 }
 
 private struct SliderPreviewBubble: View {
-    let imageURL: URL?
-    let loading: Bool
+    let display: SliderPreviewDisplay
     let imageHeight: CGFloat
 
-    private var previewImage: UIImage? {
-        guard let imageURL,
-              let image = UIImage(contentsOfFile: imageURL.path(percentEncoded: false)) else {
+    private func preparedImage(at imageURL: URL) -> UIImage? {
+        guard let image = UIImage(contentsOfFile: imageURL.path(percentEncoded: false)) else {
             return nil
         }
         if let preparedImage = image.preparingForDisplay() {
@@ -492,24 +490,33 @@ private struct SliderPreviewBubble: View {
         return image
     }
 
+    private var placeholderView: some View {
+        Image(systemName: "photo")
+            .font(.title2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.secondarySystemBackground))
+    }
+
     var body: some View {
         Group {
-            if let previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.secondarySystemBackground))
-            } else if loading {
+            switch display {
+            case let .image(imageURL):
+                if let previewImage = preparedImage(at: imageURL) {
+                    Image(uiImage: previewImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(.secondarySystemBackground))
+                } else {
+                    placeholderView
+                }
+            case .loading:
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(.secondarySystemBackground))
-            } else {
-                Image(systemName: "photo")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.secondarySystemBackground))
+            case .placeholder:
+                placeholderView
             }
         }
         .frame(height: imageHeight)
