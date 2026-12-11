@@ -102,18 +102,16 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.creationRequested(target: target)) {
-            $0.creationTarget = target
+            $0.mutation = .creating(target: target, text: "")
         }
-        await store.send(.commentChanged("  New comment\n")) {
-            $0.comment = "  New comment\n"
+        await store.send(.textChanged("  New comment\n")) {
+            $0.mutation = .creating(target: target, text: "  New comment\n")
         }
-        await store.send(.confirmCreation) {
-            $0.creationTarget = nil
-            $0.comment = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await store.receive(.created(target: target, stamp: stamp, refreshedStamps: [stamp])) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.created(target: target, stamp: stamp, refreshedStamps: [stamp])))
     }
@@ -130,18 +128,16 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.creationRequested(target: target)) {
-            $0.creationTarget = target
+            $0.mutation = .creating(target: target, text: "")
         }
-        await store.send(.commentChanged("New comment")) {
-            $0.comment = "New comment"
+        await store.send(.textChanged("New comment")) {
+            $0.mutation = .creating(target: target, text: "New comment")
         }
-        await store.send(.confirmCreation) {
-            $0.creationTarget = nil
-            $0.comment = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await store.receive(.created(target: target, stamp: stamp, refreshedStamps: nil)) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.created(target: target, stamp: stamp, refreshedStamps: nil)))
     }
@@ -155,19 +151,16 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.editingRequested(target: target, content: stamp.content)) {
-            $0.editingTarget = target
-            $0.editText = "Original text"
+            $0.mutation = .editing(target: target, text: "Original text")
         }
-        await store.send(.editTextChanged("  Updated text\n")) {
-            $0.editText = "  Updated text\n"
+        await store.send(.textChanged("  Updated text\n")) {
+            $0.mutation = .editing(target: target, text: "  Updated text\n")
         }
-        await store.send(.confirmEditing) {
-            $0.editingTarget = nil
-            $0.editText = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await store.receive(.updated(target: target, content: "Updated text")) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.updated(target: target, content: "Updated text")))
     }
@@ -181,16 +174,13 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.editingRequested(target: target, content: stamp.content)) {
-            $0.editingTarget = target
-            $0.editText = "Delete me"
+            $0.mutation = .editing(target: target, text: "Delete me")
         }
         await store.send(.confirmDeletion) {
-            $0.editingTarget = nil
-            $0.editText = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.deleted(target: target)) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.deleted(target: target)))
     }
@@ -210,20 +200,16 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.creationRequested(target: target)) {
-            $0.creationTarget = target
+            $0.mutation = .creating(target: target, text: "")
         }
-        await store.send(.commentChanged("  Keep this text\n")) {
-            $0.comment = "  Keep this text\n"
+        await store.send(.textChanged("  Keep this text\n")) {
+            $0.mutation = .creating(target: target, text: "  Keep this text\n")
         }
-        await store.send(.confirmCreation) {
-            $0.creationTarget = nil
-            $0.comment = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await store.receive(.creationFailed(target: target, content: "  Keep this text\n")) {
-            $0.creationTarget = target
-            $0.comment = "  Keep this text\n"
-            $0.requestInFlight = false
+            $0.mutation = .creating(target: target, text: "  Keep this text\n")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.add.failed"))))
     }
@@ -237,21 +223,16 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.editingRequested(target: target, content: stamp.content)) {
-            $0.editingTarget = target
-            $0.editText = "Original text"
+            $0.mutation = .editing(target: target, text: "Original text")
         }
-        await store.send(.editTextChanged("  Keep edit\n")) {
-            $0.editText = "  Keep edit\n"
+        await store.send(.textChanged("  Keep edit\n")) {
+            $0.mutation = .editing(target: target, text: "  Keep edit\n")
         }
-        await store.send(.confirmEditing) {
-            $0.editingTarget = nil
-            $0.editText = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await store.receive(.updateFailed(target: target, content: "  Keep edit\n")) {
-            $0.editingTarget = target
-            $0.editText = "  Keep edit\n"
-            $0.requestInFlight = false
+            $0.mutation = .editing(target: target, text: "  Keep edit\n")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.update.failed"))))
     }
@@ -265,18 +246,13 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.editingRequested(target: target, content: stamp.content)) {
-            $0.editingTarget = target
-            $0.editText = "Keep stamp"
+            $0.mutation = .editing(target: target, text: "Keep stamp")
         }
         await store.send(.confirmDeletion) {
-            $0.editingTarget = nil
-            $0.editText = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.deleteFailed(target: target, content: "Keep stamp")) {
-            $0.editingTarget = target
-            $0.editText = "Keep stamp"
-            $0.requestInFlight = false
+            $0.mutation = .editing(target: target, text: "Keep stamp")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.delete.failed"))))
     }
@@ -297,33 +273,37 @@ final class ReaderStampTests: LANreaderTestCase {
         await unsupportedStore.send(.editingRequested(target: editTarget, content: "Note"))
 
         var busyState = ReaderStampFeature.State()
-        busyState.requestInFlight = true
+        busyState.mutation = .submitting
         let busyStore = makeStampTestStore(initialState: busyState)
         await busyStore.send(.creationRequested(target: createTarget))
         await busyStore.send(.editingRequested(target: editTarget, content: "Note"))
+        await busyStore.send(.cancelMutation)
+        XCTAssertEqual(busyStore.state.mutation, .submitting)
 
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
         await store.send(.creationRequested(target: createTarget)) {
-            $0.creationTarget = createTarget
+            $0.mutation = .creating(target: createTarget, text: "")
         }
+        await store.send(.creationRequested(target: createTarget))
         await store.send(.editingRequested(target: editTarget, content: "Note"))
     }
 
     @MainActor
     func testUnsupportedServerResetsDraft() async {
+        let target = StampCreationTarget(
+            sourceArchiveId: "archive",
+            sourcePageNumber: 1,
+            position: ArchiveStampPosition(rawValue: "50,50")!
+        )
         var initialState = ReaderStampFeature.State()
-        initialState.comment = "draft"
-        initialState.editText = "edit"
-        initialState.loading = true
-        initialState.loaded = true
+        initialState.mutation = .creating(target: target, text: "draft")
+        initialState.loadState = .loading
         let store = makeStampTestStore(initialState: initialState)
 
         await store.send(.supportResolved(false)) {
             $0.supported = false
-            $0.comment = ""
-            $0.editText = ""
-            $0.loading = false
-            $0.loaded = false
+            $0.loadState = .idle
+            $0.mutation = .idle
         }
     }
 
@@ -340,19 +320,16 @@ final class ReaderStampTests: LANreaderTestCase {
         )
         let target = StampCreationTarget(sourceArchiveId: "archive", sourcePageNumber: 1, position: position)
         var initialState = ReaderStampFeature.State()
-        initialState.creationTarget = target
-        initialState.comment = "Comment"
+        initialState.mutation = .creating(target: target, text: "Comment")
         let store = makeStampTestStore(initialState: initialState)
 
-        await store.send(.confirmCreation) {
-            $0.creationTarget = nil
-            $0.comment = ""
-            $0.requestInFlight = true
+        await store.send(.confirmMutation) {
+            $0.mutation = .submitting
         }
         await Task.yield()
         await store.send(.supportResolved(false)) {
             $0.supported = false
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.finish()
     }
@@ -367,15 +344,14 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.loadStamps(["one", "two", "one"])) {
-            $0.loading = true
+            $0.loadState = .loading
         }
         await store.receive(.pageStampsLoaded(sourceArchiveId: "one", sourcePageNumber: 2, stamps: [stamp]))
         await store.receive(.delegate(.pageStampsLoaded(
             sourceArchiveId: "one", sourcePageNumber: 2, stamps: [stamp]
         )))
         await store.receive(.stampsLoadFinished(succeeded: true)) {
-            $0.loading = false
-            $0.loaded = true
+            $0.loadState = .loaded
         }
         await store.send(.loadStamps(["one", "two"]))
     }
@@ -392,11 +368,11 @@ final class ReaderStampTests: LANreaderTestCase {
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
         await store.send(.loadStamps(["one", "two"])) {
-            $0.loading = true
+            $0.loadState = .loading
         }
         await store.receive(.supportResolved(false)) {
             $0.supported = false
-            $0.loading = false
+            $0.loadState = .idle
         }
         XCTAssertFalse(secondCalled.withLock { $0 })
     }
@@ -410,22 +386,21 @@ final class ReaderStampTests: LANreaderTestCase {
         stubArchiveStamps(archiveId: "two", page: 3, stamps: [stamp])
         let store = makeStampTestStore(initialState: ReaderStampFeature.State())
 
-        await store.send(.loadStamps(["one", "two"])) { $0.loading = true }
+        await store.send(.loadStamps(["one", "two"])) { $0.loadState = .loading }
         await store.receive(.pageStampsLoaded(sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]))
         await store.receive(.delegate(.pageStampsLoaded(
             sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]
         )))
-        await store.receive(.stampsLoadFinished(succeeded: false)) { $0.loading = false }
+        await store.receive(.stampsLoadFinished(succeeded: false)) { $0.loadState = .idle }
 
         stubArchiveStampedPages(archiveId: "one", pages: [])
-        await store.send(.loadStamps(["one", "two"])) { $0.loading = true }
+        await store.send(.loadStamps(["one", "two"])) { $0.loadState = .loading }
         await store.receive(.pageStampsLoaded(sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]))
         await store.receive(.delegate(.pageStampsLoaded(
             sourceArchiveId: "two", sourcePageNumber: 3, stamps: [stamp]
         )))
         await store.receive(.stampsLoadFinished(succeeded: true)) {
-            $0.loading = false
-            $0.loaded = true
+            $0.loadState = .loaded
         }
     }
 }

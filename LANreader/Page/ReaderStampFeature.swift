@@ -23,27 +23,59 @@ private enum StampLoadOutcome {
 @Reducer public struct ReaderStampFeature: Sendable {
     private let logger = Logger(label: "ReaderStampFeature")
 
+    public enum LoadState: Equatable, Sendable {
+        case idle
+        case loading
+        case loaded
+    }
+
+    public enum MutationState: Equatable, Sendable {
+        case idle
+        case creating(target: StampCreationTarget, text: String)
+        case editing(target: StampEditingTarget, text: String)
+        case submitting
+
+        var isDraftPresented: Bool {
+            switch self {
+            case .creating, .editing:
+                return true
+            case .idle, .submitting:
+                return false
+            }
+        }
+
+        var isEditing: Bool {
+            if case .editing = self {
+                return true
+            }
+            return false
+        }
+
+        var text: String {
+            switch self {
+            case let .creating(_, text), let .editing(_, text):
+                return text
+            case .idle, .submitting:
+                return ""
+            }
+        }
+
+        var trimmedText: String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     @ObservableState
     public struct State: Equatable, Sendable {
-        var creationTarget: StampCreationTarget?
-        var comment = ""
-        var editingTarget: StampEditingTarget?
-        var editText = ""
-        var requestInFlight = false
         var supported: Bool?
-        var loading = false
-        var loaded = false
+        var loadState: LoadState = .idle
+        var mutation: MutationState = .idle
 
         public init() {}
 
         mutating func resetTransientState() {
-            creationTarget = nil
-            comment = ""
-            editingTarget = nil
-            editText = ""
-            requestInFlight = false
-            loading = false
-            loaded = false
+            loadState = .idle
+            mutation = .idle
         }
     }
 
@@ -53,16 +85,13 @@ private enum StampLoadOutcome {
         case pageStampsLoaded(sourceArchiveId: String, sourcePageNumber: Int, stamps: [ArchiveStamp])
         case stampsLoadFinished(succeeded: Bool)
         case creationRequested(target: StampCreationTarget)
-        case commentChanged(String)
-        case cancelCreation
-        case confirmCreation
+        case editingRequested(target: StampEditingTarget, content: String)
+        case textChanged(String)
+        case cancelMutation
+        case confirmMutation
+        case confirmDeletion
         case created(target: StampCreationTarget, stamp: ArchiveStamp, refreshedStamps: [ArchiveStamp]?)
         case creationFailed(target: StampCreationTarget, content: String)
-        case editingRequested(target: StampEditingTarget, content: String)
-        case editTextChanged(String)
-        case cancelEditing
-        case confirmEditing
-        case confirmDeletion
         case updated(target: StampEditingTarget, content: String)
         case updateFailed(target: StampEditingTarget, content: String)
         case deleted(target: StampEditingTarget)
@@ -83,14 +112,12 @@ private enum StampLoadOutcome {
 
     public enum CancelId: Sendable {
         case loading
-        case creation
         case mutation
     }
 
     public static func cancelEffects<ParentAction>() -> Effect<ParentAction> {
         .merge(
             .cancel(id: CancelId.loading),
-            .cancel(id: CancelId.creation),
             .cancel(id: CancelId.mutation)
         )
     }
@@ -126,26 +153,24 @@ private extension ReaderStampFeature {
                 )
             )
         case let .stampsLoadFinished(succeeded):
-            state.loading = false
-            state.loaded = succeeded
+            state.loadState = succeeded ? .loaded : .idle
             return .none
-        case .creationRequested, .commentChanged, .cancelCreation, .confirmCreation,
-             .created, .creationFailed:
-            return reduceCreation(state: &state, action: action)
-        case .editingRequested, .editTextChanged, .cancelEditing, .confirmEditing,
-             .confirmDeletion, .updated, .updateFailed, .deleted, .deleteFailed:
-            return reduceEditing(state: &state, action: action)
+        case .creationRequested, .editingRequested, .textChanged, .cancelMutation,
+             .confirmMutation, .confirmDeletion:
+            return reduceMutationDraft(state: &state, action: action)
+        case .created, .creationFailed, .updated, .updateFailed, .deleted, .deleteFailed:
+            return reduceMutationResult(state: &state, action: action)
         case .delegate:
             return .none
         }
     }
 
     func handleLoadStamps(archiveIds: [String], state: inout State) -> Effect<Action> {
-        guard state.supported != false, !state.loading, !state.loaded else { return .none }
+        guard state.supported != false, state.loadState == .idle else { return .none }
         var seenIds = Set<String>()
         let uniqueIds = archiveIds.filter { seenIds.insert($0).inserted }
         guard !uniqueIds.isEmpty else { return .none }
-        state.loading = true
+        state.loadState = .loading
         return .run { send in
             await loadAllArchiveStamps(archiveIds: uniqueIds, send: send)
         }
@@ -206,94 +231,86 @@ private extension ReaderStampFeature {
         return .failed
     }
 
-    func reduceCreation(state: inout State, action: Action) -> Effect<Action> {
+    func reduceMutationDraft(state: inout State, action: Action) -> Effect<Action> {
         switch action {
         case let .creationRequested(target):
-            return handleCreationRequested(target: target, state: &state)
-        case let .commentChanged(comment):
-            state.comment = comment
+            guard state.supported != false, state.mutation == .idle else { return .none }
+            state.mutation = .creating(target: target, text: "")
             return .none
-        case .cancelCreation:
-            state.creationTarget = nil
-            state.comment = ""
+        case let .editingRequested(target, content):
+            guard state.supported != false, state.mutation == .idle else { return .none }
+            state.mutation = .editing(target: target, text: content)
             return .none
-        case .confirmCreation:
-            return handleConfirmCreation(state: &state)
-        case let .created(target, stamp, refreshedStamps):
-            state.requestInFlight = false
-            return .send(.delegate(.created(target: target, stamp: stamp, refreshedStamps: refreshedStamps)))
-        case let .creationFailed(target, content):
-            state.requestInFlight = false
-            state.creationTarget = target
-            state.comment = content
-            return .send(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.add.failed"))))
+        case let .textChanged(text):
+            switch state.mutation {
+            case let .creating(target, _):
+                state.mutation = .creating(target: target, text: text)
+            case let .editing(target, _):
+                state.mutation = .editing(target: target, text: text)
+            case .idle, .submitting:
+                break
+            }
+            return .none
+        case .cancelMutation:
+            if state.mutation.isDraftPresented {
+                state.mutation = .idle
+            }
+            return .none
+        case .confirmMutation:
+            return handleConfirmMutation(state: &state)
+        case .confirmDeletion:
+            return handleConfirmDeletion(state: &state)
         default:
             return .none
         }
     }
 
-    func reduceEditing(state: inout State, action: Action) -> Effect<Action> {
+    func reduceMutationResult(state: inout State, action: Action) -> Effect<Action> {
         switch action {
-        case let .editingRequested(target, content):
-            return handleEditingRequested(target: target, content: content, state: &state)
-        case let .editTextChanged(content):
-            state.editText = content
-            return .none
-        case .cancelEditing:
-            state.editingTarget = nil
-            state.editText = ""
-            return .none
-        case .confirmEditing:
-            return handleConfirmEditing(state: &state)
-        case .confirmDeletion:
-            return handleConfirmDeletion(state: &state)
+        case let .created(target, stamp, refreshedStamps):
+            state.mutation = .idle
+            return .send(.delegate(.created(target: target, stamp: stamp, refreshedStamps: refreshedStamps)))
+        case let .creationFailed(target, content):
+            state.mutation = .creating(target: target, text: content)
+            return .send(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.add.failed"))))
         case let .updated(target, content):
-            state.requestInFlight = false
+            state.mutation = .idle
             return .send(.delegate(.updated(target: target, content: content)))
         case let .updateFailed(target, content):
-            state.requestInFlight = false
-            state.editingTarget = target
-            state.editText = content
+            state.mutation = .editing(target: target, text: content)
             return .send(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.update.failed"))))
         case let .deleted(target):
-            state.requestInFlight = false
+            state.mutation = .idle
             return .send(.delegate(.deleted(target: target)))
         case let .deleteFailed(target, content):
-            state.requestInFlight = false
-            state.editingTarget = target
-            state.editText = content
+            state.mutation = .editing(target: target, text: content)
             return .send(.delegate(.errorOccurred(String(localized: "archive.reader.stamp.delete.failed"))))
         default:
             return .none
         }
     }
 
-    func handleCreationRequested(
-        target: StampCreationTarget,
-        state: inout State
-    ) -> Effect<Action> {
-        guard state.supported != false,
-              !state.requestInFlight,
-              state.editingTarget == nil else {
+    func handleConfirmMutation(state: inout State) -> Effect<Action> {
+        switch state.mutation {
+        case let .creating(target, draft):
+            let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return .none }
+            state.mutation = .submitting
+            return .run { send in
+                await performStampCreation(target: target, draft: draft, content: content, send: send)
+            }
+            .cancellable(id: CancelId.mutation, cancelInFlight: true)
+        case let .editing(target, draft):
+            let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return .none }
+            state.mutation = .submitting
+            return .run { send in
+                await performStampUpdate(target: target, draft: draft, content: content, send: send)
+            }
+            .cancellable(id: CancelId.mutation, cancelInFlight: true)
+        case .idle, .submitting:
             return .none
         }
-        state.creationTarget = target
-        state.comment = ""
-        return .none
-    }
-
-    func handleConfirmCreation(state: inout State) -> Effect<Action> {
-        guard let target = state.creationTarget else { return .none }
-        let draft = state.comment
-        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty else { return .none }
-        state.creationTarget = nil
-        state.comment = ""
-        state.requestInFlight = true
-        return .run { send in
-            await performStampCreation(target: target, draft: draft, content: content, send: send)
-        }
-        .cancellable(id: CancelId.creation, cancelInFlight: true)
     }
 
     func performStampCreation(
@@ -338,68 +355,53 @@ private extension ReaderStampFeature {
         }
     }
 
-    func handleEditingRequested(
+    func performStampUpdate(
         target: StampEditingTarget,
+        draft: String,
         content: String,
-        state: inout State
-    ) -> Effect<Action> {
-        guard state.supported != false,
-              !state.requestInFlight,
-              state.creationTarget == nil else {
-            return .none
-        }
-        state.editingTarget = target
-        state.editText = content
-        return .none
-    }
-
-    func handleConfirmEditing(state: inout State) -> Effect<Action> {
-        guard let target = state.editingTarget else { return .none }
-        let draft = state.editText
-        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty else { return .none }
-        state.editingTarget = nil
-        state.editText = ""
-        state.requestInFlight = true
-        return .run { send in
-            do {
-                let response = try await service.updateStamp(id: target.stampId, content: content)
-                guard response.success == 1 else {
-                    logger.warning("server rejected stamp update. stamp=\(target.stampId)")
-                    await send(.updateFailed(target: target, content: draft))
-                    return
-                }
-                await send(.updated(target: target, content: content))
-            } catch {
-                if error is CancellationError || Task.isCancelled { return }
-                logger.warning("failed to update stamp. stamp=\(target.stampId) \(error.localizedDescription)")
+        send: Send<Action>
+    ) async {
+        do {
+            let response = try await service.updateStamp(id: target.stampId, content: content)
+            guard response.success == 1 else {
+                logger.warning("server rejected stamp update. stamp=\(target.stampId)")
                 await send(.updateFailed(target: target, content: draft))
+                return
             }
+            await send(.updated(target: target, content: content))
+        } catch {
+            if error is CancellationError || Task.isCancelled { return }
+            logger.warning("failed to update stamp. stamp=\(target.stampId) \(error.localizedDescription)")
+            await send(.updateFailed(target: target, content: draft))
         }
-        .cancellable(id: CancelId.mutation, cancelInFlight: true)
     }
 
     func handleConfirmDeletion(state: inout State) -> Effect<Action> {
-        guard let target = state.editingTarget else { return .none }
-        let content = state.editText
-        state.editingTarget = nil
-        state.editText = ""
-        state.requestInFlight = true
+        guard case let .editing(target, content) = state.mutation else { return .none }
+        state.mutation = .submitting
         return .run { send in
-            do {
-                let response = try await service.deleteStamp(id: target.stampId)
-                guard response.success == 1 else {
-                    logger.warning("server rejected stamp deletion. stamp=\(target.stampId)")
-                    await send(.deleteFailed(target: target, content: content))
-                    return
-                }
-                await send(.deleted(target: target))
-            } catch {
-                if error is CancellationError || Task.isCancelled { return }
-                logger.warning("failed to delete stamp. stamp=\(target.stampId) \(error.localizedDescription)")
-                await send(.deleteFailed(target: target, content: content))
-            }
+            await performStampDeletion(target: target, content: content, send: send)
         }
         .cancellable(id: CancelId.mutation, cancelInFlight: true)
+    }
+
+    func performStampDeletion(
+        target: StampEditingTarget,
+        content: String,
+        send: Send<Action>
+    ) async {
+        do {
+            let response = try await service.deleteStamp(id: target.stampId)
+            guard response.success == 1 else {
+                logger.warning("server rejected stamp deletion. stamp=\(target.stampId)")
+                await send(.deleteFailed(target: target, content: content))
+                return
+            }
+            await send(.deleted(target: target))
+        } catch {
+            if error is CancellationError || Task.isCancelled { return }
+            logger.warning("failed to delete stamp. stamp=\(target.stampId) \(error.localizedDescription)")
+            await send(.deleteFailed(target: target, content: content))
+        }
     }
 }

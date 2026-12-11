@@ -4,8 +4,7 @@ import OrderedCollections
 extension ArchiveReaderFeature {
     func loadStampsIfNeeded(state: State) -> Effect<Action> {
         guard state.shouldShowStamps,
-              !state.stamp.loading,
-              !state.stamp.loaded,
+              state.stamp.loadState == .idle,
               !state.pages.isEmpty else {
             return .none
         }
