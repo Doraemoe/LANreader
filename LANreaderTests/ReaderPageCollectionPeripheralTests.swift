@@ -204,6 +204,40 @@ final class ReaderPageCollectionPeripheralTests: LANreaderTestCase {
     }
 
     @MainActor
+    func testPullNavigationOverlayRedrawsOnEdgeSwitchAndResetsAfterCompletion() throws {
+        let hostView = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let scrollView = UIScrollView(frame: hostView.bounds)
+        scrollView.contentSize = hostView.bounds.size
+        let overlay = ReaderPullNavigationOverlay()
+        overlay.install(in: hostView)
+
+        let card = try XCTUnwrap(hostView.subviews.first { $0 is UIVisualEffectView } as? UIVisualEffectView)
+        let context = ReaderPullNavigationContext(
+            pageCount: 1,
+            currentPageIndex: 0,
+            readDirection: .leftRight,
+            doublePageLayout: false,
+            spreadPairingOffset: 0,
+            atFirstArchive: false,
+            atLastArchive: false
+        )
+
+        scrollView.contentOffset = CGPoint(x: -90, y: 0)
+        overlay.update(for: scrollView, in: hostView, context: context)
+        XCTAssertFalse(card.isHidden)
+        XCTAssertLessThan(card.center.x, hostView.bounds.midX)
+
+        scrollView.contentOffset = CGPoint(x: 90, y: 0)
+        overlay.update(for: scrollView, in: hostView, context: context)
+        XCTAssertFalse(card.isHidden)
+        XCTAssertGreaterThan(card.center.x, hostView.bounds.midX)
+
+        XCTAssertEqual(overlay.completeInteraction(context: context), .next)
+        XCTAssertTrue(card.isHidden)
+        XCTAssertNil(overlay.completeInteraction(context: context))
+    }
+
+    @MainActor
     func testKeyboardInputUsesConfiguredTapControls() throws {
         let suite = "ReaderPageCollectionPeripheralTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
