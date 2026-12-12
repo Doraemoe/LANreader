@@ -26,18 +26,16 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.creationRequested(target: target)) {
-            $0.creationTarget = target
+            $0.mutation = .creating(target: target, title: "")
         }
         await store.send(.titleChanged("  New chapter\n")) {
-            $0.title = "  New chapter\n"
+            $0.mutation = .creating(target: target, title: "  New chapter\n")
         }
         await store.send(.confirmMutation) {
-            $0.creationTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.saved(target: target, title: "New chapter")) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.saved(target: target, title: "New chapter")))
     }
@@ -55,20 +53,16 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.creationRequested(target: target)) {
-            $0.creationTarget = target
+            $0.mutation = .creating(target: target, title: "")
         }
         await store.send(.titleChanged("New chapter")) {
-            $0.title = "New chapter"
+            $0.mutation = .creating(target: target, title: "New chapter")
         }
         await store.send(.confirmMutation) {
-            $0.creationTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.saveFailed(target: target, title: "New chapter", isEditing: false)) {
-            $0.requestInFlight = false
-            $0.creationTarget = target
-            $0.title = "New chapter"
+            $0.mutation = .creating(target: target, title: "New chapter")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.chapter.add.failed"))))
     }
@@ -87,19 +81,16 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.editingRequested(target: target, title: "Original")) {
-            $0.editingTarget = target
-            $0.title = "Original"
+            $0.mutation = .editing(target: target, title: "Original")
         }
         await store.send(.titleChanged("  Updated\n")) {
-            $0.title = "  Updated\n"
+            $0.mutation = .editing(target: target, title: "  Updated\n")
         }
         await store.send(.confirmMutation) {
-            $0.editingTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.saved(target: target, title: "Updated")) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.saved(target: target, title: "Updated")))
     }
@@ -117,21 +108,16 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.editingRequested(target: target, title: "Original")) {
-            $0.editingTarget = target
-            $0.title = "Original"
+            $0.mutation = .editing(target: target, title: "Original")
         }
         await store.send(.titleChanged("  Updated\n")) {
-            $0.title = "  Updated\n"
+            $0.mutation = .editing(target: target, title: "  Updated\n")
         }
         await store.send(.confirmMutation) {
-            $0.editingTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.saveFailed(target: target, title: "  Updated\n", isEditing: true)) {
-            $0.requestInFlight = false
-            $0.editingTarget = target
-            $0.title = "  Updated\n"
+            $0.mutation = .editing(target: target, title: "  Updated\n")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.chapter.edit.failed"))))
     }
@@ -150,16 +136,13 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.editingRequested(target: target, title: "Delete me")) {
-            $0.editingTarget = target
-            $0.title = "Delete me"
+            $0.mutation = .editing(target: target, title: "Delete me")
         }
         await store.send(.confirmDeletion) {
-            $0.editingTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.deleted(target: target)) {
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.receive(.delegate(.deleted(target: target)))
     }
@@ -177,18 +160,13 @@ final class ReaderChapterTests: LANreaderTestCase {
         let store = makeChapterTestStore()
 
         await store.send(.editingRequested(target: target, title: "Keep me")) {
-            $0.editingTarget = target
-            $0.title = "Keep me"
+            $0.mutation = .editing(target: target, title: "Keep me")
         }
         await store.send(.confirmDeletion) {
-            $0.editingTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await store.receive(.deleteFailed(target: target, title: "Keep me")) {
-            $0.requestInFlight = false
-            $0.editingTarget = target
-            $0.title = "Keep me"
+            $0.mutation = .editing(target: target, title: "Keep me")
         }
         await store.receive(.delegate(.errorOccurred(String(localized: "archive.reader.chapter.delete.failed"))))
     }
@@ -214,15 +192,17 @@ final class ReaderChapterTests: LANreaderTestCase {
             sourcePageNumber: 1
         )
         var busyState = ReaderChapterFeature.State()
-        busyState.requestInFlight = true
+        busyState.mutation = .submitting
         let busyStore = makeChapterTestStore(initialState: busyState)
         await busyStore.send(.editingRequested(target: manualTarget, title: manualFirstPage.name))
+        await busyStore.send(.cancelMutation)
+        XCTAssertEqual(busyStore.state.mutation, .submitting)
 
         let store = makeChapterTestStore()
         await store.send(.editingRequested(target: manualTarget, title: manualFirstPage.name)) {
-            $0.editingTarget = manualTarget
-            $0.title = "Manual"
+            $0.mutation = .editing(target: manualTarget, title: "Manual")
         }
+        await store.send(.editingRequested(target: manualTarget, title: "Other"))
         await store.send(.creationRequested(target: manualTarget))
     }
 
@@ -254,19 +234,16 @@ final class ReaderChapterTests: LANreaderTestCase {
             sourcePageNumber: 3
         )
         var initialState = ReaderChapterFeature.State()
-        initialState.creationTarget = target
-        initialState.title = "Chapter"
+        initialState.mutation = .creating(target: target, title: "Chapter")
         let store = makeChapterTestStore(initialState: initialState)
 
         await store.send(.confirmMutation) {
-            $0.creationTarget = nil
-            $0.title = ""
-            $0.requestInFlight = true
+            $0.mutation = .submitting
         }
         await Task.yield()
         await store.send(.mutationSupportResolved(false)) {
             $0.mutationsSupported = false
-            $0.requestInFlight = false
+            $0.mutation = .idle
         }
         await store.finish()
     }

@@ -296,18 +296,16 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.addChapterTapped)
         await store.receive(.chapter(.creationRequested(target: target))) {
-            $0.chapter.creationTarget = target
+            $0.chapter.mutation = .creating(target: target, title: "")
         }
         await store.send(.chapter(.titleChanged("  New chapter\n"))) {
-            $0.chapter.title = "  New chapter\n"
+            $0.chapter.mutation = .creating(target: target, title: "  New chapter\n")
         }
         await store.send(.chapter(.confirmMutation)) {
-            $0.chapter.creationTarget = nil
-            $0.chapter.title = ""
-            $0.chapter.requestInFlight = true
+            $0.chapter.mutation = .submitting
         }
         await store.receive(.chapter(.saved(target: target, title: "New chapter"))) {
-            $0.chapter.requestInFlight = false
+            $0.chapter.mutation = .idle
         }
         await store.receive(.chapter(.delegate(.saved(target: target, title: "New chapter")))) {
             $0.allArchives[id: tankId]?.withLock { $0.toc = chapters }
@@ -345,16 +343,13 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.editChapterTapped(manualChapter.page))
         await store.receive(.chapter(.editingRequested(target: target, title: manualChapter.name))) {
-            $0.chapter.editingTarget = target
-            $0.chapter.title = manualChapter.name
+            $0.chapter.mutation = .editing(target: target, title: manualChapter.name)
         }
         await store.send(.chapter(.confirmDeletion)) {
-            $0.chapter.editingTarget = nil
-            $0.chapter.title = ""
-            $0.chapter.requestInFlight = true
+            $0.chapter.mutation = .submitting
         }
         await store.receive(.chapter(.deleted(target: target))) {
-            $0.chapter.requestInFlight = false
+            $0.chapter.mutation = .idle
         }
         await store.receive(.chapter(.delegate(.deleted(target: target)))) {
             $0.allArchives[id: tankId]?.withLock { $0.toc = [defaultChapter] }
@@ -1702,7 +1697,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         )
         state.pages = makePageStates(count: 4, archiveId: "current")
         state.currentPageIndex = 3
-        state.chapter.title = "Draft for the previous archive"
+        let previousTarget = ChapterMutationTarget(
+            readerArchiveId: "current", readerPageNumber: 4, sourceArchiveId: "current", sourcePageNumber: 4
+        )
+        state.chapter.mutation = .creating(target: previousTarget, title: "Draft for the previous archive")
         let store = makeTestStore(initialState: state) {
             $0.appDatabase = database
         }
@@ -1711,7 +1709,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.loadNextArchive) {
             $0.currentArchiveId = "next"
             $0.pages = []
-            $0.chapter.title = ""
+            $0.chapter.mutation = .idle
         }
         await store.receive(.extractArchive)
         await store.receive(\.finishExtracting)
@@ -3438,19 +3436,16 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.editChapterTapped(originalChapter.page))
         await store.receive(.chapter(.editingRequested(target: target, title: originalChapter.name))) {
-            $0.chapter.editingTarget = target
-            $0.chapter.title = "Original"
+            $0.chapter.mutation = .editing(target: target, title: "Original")
         }
         await store.send(.chapter(.titleChanged("  Updated\n"))) {
-            $0.chapter.title = "  Updated\n"
+            $0.chapter.mutation = .editing(target: target, title: "  Updated\n")
         }
         await store.send(.chapter(.confirmMutation)) {
-            $0.chapter.editingTarget = nil
-            $0.chapter.title = ""
-            $0.chapter.requestInFlight = true
+            $0.chapter.mutation = .submitting
         }
         await store.receive(.chapter(.saved(target: target, title: "Updated"))) {
-            $0.chapter.requestInFlight = false
+            $0.chapter.mutation = .idle
         }
         await store.receive(.chapter(.delegate(.saved(target: target, title: "Updated")))) {
             $0.allArchives[id: tankId]?.withLock { $0.toc = updatedChapters }
@@ -3488,16 +3483,13 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.editChapterTapped(onlyChapter.page))
         await store.receive(.chapter(.editingRequested(target: target, title: onlyChapter.name))) {
-            $0.chapter.editingTarget = target
-            $0.chapter.title = "Only"
+            $0.chapter.mutation = .editing(target: target, title: "Only")
         }
         await store.send(.chapter(.confirmDeletion)) {
-            $0.chapter.editingTarget = nil
-            $0.chapter.title = ""
-            $0.chapter.requestInFlight = true
+            $0.chapter.mutation = .submitting
         }
         await store.receive(.chapter(.deleted(target: target))) {
-            $0.chapter.requestInFlight = false
+            $0.chapter.mutation = .idle
         }
         await store.receive(.chapter(.delegate(.deleted(target: target))))
         XCTAssertNil(store.state.allArchives[id: "archive"]?.wrappedValue.toc)
@@ -3561,8 +3553,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.editChapterTapped(3))
         await store.send(.editChapterTapped(1))
         await store.receive(.chapter(.editingRequested(target: manualTarget, title: "Manual"))) {
-            $0.chapter.editingTarget = manualTarget
-            $0.chapter.title = "Manual"
+            $0.chapter.mutation = .editing(target: manualTarget, title: "Manual")
         }
     }
 
@@ -4781,10 +4772,7 @@ private func makeDirtyReaderState() -> ArchiveReaderFeature.State {
         ),
         text: "draft"
     )
-    state.chapter.creationTarget = target
-    state.chapter.editingTarget = target
-    state.chapter.title = "Chapter"
-    state.chapter.requestInFlight = true
+    state.chapter.mutation = .creating(target: target, title: "Chapter")
     return state
 }
 

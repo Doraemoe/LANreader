@@ -12,21 +12,55 @@ public struct ChapterMutationTarget: Equatable, Sendable {
 @Reducer public struct ReaderChapterFeature: Sendable {
     private let logger = Logger(label: "ReaderChapterFeature")
 
+    public enum MutationState: Equatable, Sendable {
+        case idle
+        case creating(target: ChapterMutationTarget, title: String)
+        case editing(target: ChapterMutationTarget, title: String)
+        case submitting
+
+        var isDraftPresented: Bool {
+            switch self {
+            case .creating, .editing:
+                return true
+            case .idle, .submitting:
+                return false
+            }
+        }
+
+        var isEditing: Bool {
+            if case .editing = self {
+                return true
+            }
+            return false
+        }
+
+        var isSubmitting: Bool {
+            self == .submitting
+        }
+
+        var title: String {
+            switch self {
+            case let .creating(_, title), let .editing(_, title):
+                return title
+            case .idle, .submitting:
+                return ""
+            }
+        }
+
+        var trimmedTitle: String {
+            title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     @ObservableState
     public struct State: Equatable, Sendable {
-        var creationTarget: ChapterMutationTarget?
-        var editingTarget: ChapterMutationTarget?
-        var title = ""
-        var requestInFlight = false
         var mutationsSupported: Bool?
+        var mutation: MutationState = .idle
 
         public init() {}
 
         mutating func resetTransientState() {
-            creationTarget = nil
-            editingTarget = nil
-            title = ""
-            requestInFlight = false
+            mutation = .idle
         }
     }
 
@@ -121,98 +155,93 @@ private extension ReaderChapterFeature {
             guard isSupported == false else { return .none }
             state.resetTransientState()
             return Self.cancelEffects()
-        case let .creationRequested(target):
-            return handleCreationRequested(target: target, state: &state)
-        case let .editingRequested(target, title):
-            return handleEditingRequested(target: target, title: title, state: &state)
-        case let .titleChanged(title):
-            state.title = title
-            return .none
-        case .cancelMutation:
-            state.creationTarget = nil
-            state.editingTarget = nil
-            state.title = ""
-            return .none
-        case .confirmMutation:
-            return handleConfirmMutation(state: &state)
-        case .confirmDeletion:
-            return handleConfirmDeletion(state: &state)
-        case let .saved(target, title):
-            state.requestInFlight = false
-            return .send(.delegate(.saved(target: target, title: title)))
-        case let .saveFailed(target, title, isEditing):
-            return handleSaveFailed(target: target, title: title, isEditing: isEditing, state: &state)
-        case let .deleted(target):
-            state.requestInFlight = false
-            return .send(.delegate(.deleted(target: target)))
-        case let .deleteFailed(target, title):
-            state.requestInFlight = false
-            state.editingTarget = target
-            state.title = title
-            return .send(.delegate(.errorOccurred(String(localized: "archive.reader.chapter.delete.failed"))))
+        case .creationRequested, .editingRequested, .titleChanged, .cancelMutation,
+             .confirmMutation, .confirmDeletion:
+            return reduceMutationDraft(state: &state, action: action)
+        case .saved, .saveFailed, .deleted, .deleteFailed:
+            return reduceMutationResult(state: &state, action: action)
         case .delegate:
             return .none
         }
     }
 
-    func handleSaveFailed(
-        target: ChapterMutationTarget,
-        title: String,
-        isEditing: Bool,
-        state: inout State
-    ) -> Effect<Action> {
-        state.requestInFlight = false
-        if isEditing {
-            state.editingTarget = target
-        } else {
-            state.creationTarget = target
-        }
-        state.title = title
-        let message = isEditing
-            ? String(localized: "archive.reader.chapter.edit.failed")
-            : String(localized: "archive.reader.chapter.add.failed")
-        return .send(.delegate(.errorOccurred(message)))
-    }
-
-    func handleCreationRequested(
-        target: ChapterMutationTarget,
-        state: inout State
-    ) -> Effect<Action> {
-        guard state.mutationsSupported != false,
-              !state.requestInFlight,
-              state.editingTarget == nil else {
+    func reduceMutationDraft(state: inout State, action: Action) -> Effect<Action> {
+        switch action {
+        case let .creationRequested(target):
+            guard state.mutationsSupported != false, state.mutation == .idle else { return .none }
+            state.mutation = .creating(target: target, title: "")
+            return .none
+        case let .editingRequested(target, title):
+            guard state.mutationsSupported != false, state.mutation == .idle else { return .none }
+            state.mutation = .editing(target: target, title: title)
+            return .none
+        case let .titleChanged(title):
+            switch state.mutation {
+            case let .creating(target, _):
+                state.mutation = .creating(target: target, title: title)
+            case let .editing(target, _):
+                state.mutation = .editing(target: target, title: title)
+            case .idle, .submitting:
+                break
+            }
+            return .none
+        case .cancelMutation:
+            if state.mutation.isDraftPresented {
+                state.mutation = .idle
+            }
+            return .none
+        case .confirmMutation:
+            return handleConfirmMutation(state: &state)
+        case .confirmDeletion:
+            return handleConfirmDeletion(state: &state)
+        default:
             return .none
         }
-        state.creationTarget = target
-        state.title = ""
-        return .none
     }
 
-    func handleEditingRequested(
-        target: ChapterMutationTarget,
-        title: String,
-        state: inout State
-    ) -> Effect<Action> {
-        guard state.mutationsSupported != false,
-              !state.requestInFlight,
-              state.creationTarget == nil else {
+    func reduceMutationResult(state: inout State, action: Action) -> Effect<Action> {
+        switch action {
+        case let .saved(target, title):
+            state.mutation = .idle
+            return .send(.delegate(.saved(target: target, title: title)))
+        case let .saveFailed(target, title, isEditing):
+            state.mutation = isEditing
+                ? .editing(target: target, title: title)
+                : .creating(target: target, title: title)
+            let message = isEditing
+                ? String(localized: "archive.reader.chapter.edit.failed")
+                : String(localized: "archive.reader.chapter.add.failed")
+            return .send(.delegate(.errorOccurred(message)))
+        case let .deleted(target):
+            state.mutation = .idle
+            return .send(.delegate(.deleted(target: target)))
+        case let .deleteFailed(target, title):
+            state.mutation = .editing(target: target, title: title)
+            return .send(.delegate(.errorOccurred(String(localized: "archive.reader.chapter.delete.failed"))))
+        default:
             return .none
         }
-        state.editingTarget = target
-        state.title = title
-        return .none
     }
 
     func handleConfirmMutation(state: inout State) -> Effect<Action> {
-        let isEditing = state.editingTarget != nil
-        guard let target = state.editingTarget ?? state.creationTarget else { return .none }
-        let draft = state.title
-        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = state.mutation.trimmedTitle
         guard !title.isEmpty else { return .none }
-        state.creationTarget = nil
-        state.editingTarget = nil
-        state.title = ""
-        state.requestInFlight = true
+        let target: ChapterMutationTarget
+        let draft: String
+        let isEditing: Bool
+        switch state.mutation {
+        case let .creating(creationTarget, creationDraft):
+            target = creationTarget
+            draft = creationDraft
+            isEditing = false
+        case let .editing(editingTarget, editingDraft):
+            target = editingTarget
+            draft = editingDraft
+            isEditing = true
+        case .idle, .submitting:
+            return .none
+        }
+        state.mutation = .submitting
         return .run { send in
             await performChapterSave(target: target, draft: draft, title: title, isEditing: isEditing, send: send)
         }
@@ -246,11 +275,8 @@ private extension ReaderChapterFeature {
     }
 
     func handleConfirmDeletion(state: inout State) -> Effect<Action> {
-        guard let target = state.editingTarget else { return .none }
-        let title = state.title
-        state.editingTarget = nil
-        state.title = ""
-        state.requestInFlight = true
+        guard case let .editing(target, title) = state.mutation else { return .none }
+        state.mutation = .submitting
         return .run { send in
             await performChapterDeletion(target: target, title: title, send: send)
         }
