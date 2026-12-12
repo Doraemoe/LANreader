@@ -64,12 +64,14 @@ struct ArchiveReader: View {
             .disabled(store.chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert(
-            "archive.reader.stamp.add.title",
+            store.stamp.mutation.isEditing
+                ? "archive.reader.stamp.edit.title"
+                : "archive.reader.stamp.add.title",
             isPresented: Binding(
-                get: { store.stamp.creationTarget != nil },
+                get: { store.stamp.mutation.isDraftPresented },
                 set: { isPresented in
-                    if !isPresented, store.stamp.creationTarget != nil {
-                        store.send(.stamp(.cancelCreation))
+                    if !isPresented, store.stamp.mutation.isDraftPresented {
+                        store.send(.stamp(.cancelMutation))
                     }
                 }
             )
@@ -77,46 +79,22 @@ struct ArchiveReader: View {
             TextField(
                 "archive.reader.stamp.text.placeholder",
                 text: Binding(
-                    get: { store.stamp.comment },
-                    set: { store.send(.stamp(.commentChanged($0))) }
+                    get: { store.stamp.mutation.text },
+                    set: { store.send(.stamp(.textChanged($0))) }
                 )
             )
-            Button("cancel", role: .cancel) {
-                store.send(.stamp(.cancelCreation))
-            }
-            Button("save") {
-                store.send(.stamp(.confirmCreation))
-            }
-            .disabled(store.stamp.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .alert(
-            "archive.reader.stamp.edit.title",
-            isPresented: Binding(
-                get: { store.stamp.editingTarget != nil },
-                set: { isPresented in
-                    if !isPresented, store.stamp.editingTarget != nil {
-                        store.send(.stamp(.cancelEditing))
-                    }
+            if store.stamp.mutation.isEditing {
+                Button("delete", role: .destructive) {
+                    store.send(.stamp(.confirmDeletion))
                 }
-            )
-        ) {
-            TextField(
-                "archive.reader.stamp.text.placeholder",
-                text: Binding(
-                    get: { store.stamp.editText },
-                    set: { store.send(.stamp(.editTextChanged($0))) }
-                )
-            )
-            Button("delete", role: .destructive) {
-                store.send(.stamp(.confirmDeletion))
             }
             Button("cancel", role: .cancel) {
-                store.send(.stamp(.cancelEditing))
+                store.send(.stamp(.cancelMutation))
             }
             Button("save") {
-                store.send(.stamp(.confirmEditing))
+                store.send(.stamp(.confirmMutation))
             }
-            .disabled(store.stamp.editText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(store.stamp.mutation.trimmedText.isEmpty)
         }
         .overlay(content: {
             store.showAutoPageConfig ? AutomaticPageConfig(

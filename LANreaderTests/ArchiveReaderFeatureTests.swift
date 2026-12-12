@@ -113,7 +113,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
             position: ArchiveStampPosition(rawValue: "50,50")!
         ))
         XCTAssertTrue(store.state.showStamps)
-        XCTAssertNil(store.state.stamp.creationTarget)
+        XCTAssertEqual(store.state.stamp.mutation, .idle)
     }
 
     @MainActor
@@ -205,19 +205,19 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.createStampRequested(pageId: page.id, position: position))
         await store.receive(.stamp(.creationRequested(target: target))) {
-            $0.stamp.creationTarget = target
+            $0.stamp.mutation = .creating(target: target, text: "")
         }
-        await store.send(.stamp(.commentChanged("  New comment\n"))) { $0.stamp.comment = "  New comment\n" }
+        await store.send(.stamp(.textChanged("  New comment\n"))) {
+            $0.stamp.mutation = .creating(target: target, text: "  New comment\n")
+        }
         store.exhaustivity = .off(showSkippedAssertions: false)
-        await store.send(.stamp(.confirmCreation))
+        await store.send(.stamp(.confirmMutation))
         await store.receive(\.stamp.delegate.created)
         await store.receive(.stamp(.stampsLoadFinished(succeeded: true)))
         store.exhaustivity = .on
         await store.finish()
 
-        XCTAssertFalse(store.state.stamp.requestInFlight)
-        XCTAssertNil(store.state.stamp.creationTarget)
-        XCTAssertEqual(store.state.stamp.comment, "")
+        XCTAssertEqual(store.state.stamp.mutation, .idle)
         XCTAssertEqual(store.state.pages[id: page.id]?.stamps, [stamp])
         XCTAssertEqual(store.state.pages[id: siblingPage.id]?.stamps, [stamp])
         XCTAssertTrue(store.state.showStamps)
@@ -255,10 +255,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.createStampRequested(pageId: page.id, position: position))
         await store.receive(\.stamp.creationRequested)
-        await store.send(.stamp(.commentChanged("New comment")))
-        await store.send(.stamp(.confirmCreation))
+        await store.send(.stamp(.textChanged("New comment")))
+        await store.send(.stamp(.confirmMutation))
         await store.receive(\.stamp.created) {
-            $0.stamp.requestInFlight = false
+            $0.stamp.mutation = .idle
         }
         await store.receive(\.stamp.delegate.created) {
             $0.pages[id: page.id]?.stamps = [stamp]
@@ -382,17 +382,16 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.editStampRequested(pageId: page.id, stamp: stamp))
         await store.receive(.stamp(.editingRequested(target: target, content: stamp.content))) {
-            $0.stamp.editingTarget = target
-            $0.stamp.editText = "Original text"
+            $0.stamp.mutation = .editing(target: target, text: "Original text")
         }
-        await store.send(.stamp(.editTextChanged("  Updated text\n"))) { $0.stamp.editText = "  Updated text\n" }
-        await store.send(.stamp(.confirmEditing)) {
-            $0.stamp.editingTarget = nil
-            $0.stamp.editText = ""
-            $0.stamp.requestInFlight = true
+        await store.send(.stamp(.textChanged("  Updated text\n"))) {
+            $0.stamp.mutation = .editing(target: target, text: "  Updated text\n")
+        }
+        await store.send(.stamp(.confirmMutation)) {
+            $0.stamp.mutation = .submitting
         }
         await store.receive(.stamp(.updated(target: target, content: "Updated text"))) {
-            $0.stamp.requestInFlight = false
+            $0.stamp.mutation = .idle
         }
         await store.receive(.stamp(.delegate(.updated(target: target, content: "Updated text")))) {
             let updatedStamp = ArchiveStamp(id: "stamp", position: "25,30", content: "Updated text")
@@ -422,16 +421,13 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
 
         await store.send(.editStampRequested(pageId: page.id, stamp: stamp))
         await store.receive(.stamp(.editingRequested(target: target, content: stamp.content))) {
-            $0.stamp.editingTarget = target
-            $0.stamp.editText = "Delete me"
+            $0.stamp.mutation = .editing(target: target, text: "Delete me")
         }
         await store.send(.stamp(.confirmDeletion)) {
-            $0.stamp.editingTarget = nil
-            $0.stamp.editText = ""
-            $0.stamp.requestInFlight = true
+            $0.stamp.mutation = .submitting
         }
         await store.receive(.stamp(.deleted(target: target))) {
-            $0.stamp.requestInFlight = false
+            $0.stamp.mutation = .idle
         }
         await store.receive(.stamp(.delegate(.deleted(target: target)))) {
             $0.pages[id: page.id]?.stamps = []
@@ -544,11 +540,14 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         cell.requestStampCreation(at: CGPoint(x: 80, y: 200))
 
         XCTAssertEqual(
-            store.stamp.creationTarget,
-            StampCreationTarget(
-                sourceArchiveId: "archive",
-                sourcePageNumber: 1,
-                position: ArchiveStampPosition(rawValue: "25,25")!
+            store.stamp.mutation,
+            .creating(
+                target: StampCreationTarget(
+                    sourceArchiveId: "archive",
+                    sourcePageNumber: 1,
+                    position: ArchiveStampPosition(rawValue: "25,25")!
+                ),
+                text: ""
             )
         )
     }
@@ -587,7 +586,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         XCTAssertEqual(disabledLongPressCount(in: cell), 1)
         cell.requestStampCreation(at: CGPoint(x: cell.bounds.midX, y: cell.bounds.midY))
 
-        XCTAssertNil(store.stamp.creationTarget)
+        XCTAssertEqual(store.stamp.mutation, .idle)
     }
 
     @MainActor
@@ -639,15 +638,8 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         _ = overlay.perform(NSSelectorFromString("handleStampLongPress:"), with: longPress)
         await Task.yield()
 
-        XCTAssertEqual(
-            store.stamp.editingTarget,
-            StampEditingTarget(
-                stampId: "stamp",
-                sourceArchiveId: "archive",
-                sourcePageNumber: 1
-            )
-        )
-        XCTAssertEqual(store.stamp.editText, "Editable")
+        let expectedTarget = StampEditingTarget(stampId: "stamp", sourceArchiveId: "archive", sourcePageNumber: 1)
+        XCTAssertEqual(store.stamp.mutation, .editing(target: expectedTarget, text: "Editable"))
     }
 
     @MainActor
@@ -3595,8 +3587,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let target = StampEditingTarget(stampId: "stamp", sourceArchiveId: "archive", sourcePageNumber: 2)
         await store.send(.editStampRequested(pageId: loadedPage.id, stamp: existingStamp))
         await store.receive(.stamp(.editingRequested(target: target, content: "Saved"))) {
-            $0.stamp.editingTarget = target
-            $0.stamp.editText = "Saved"
+            $0.stamp.mutation = .editing(target: target, text: "Saved")
         }
     }
 
@@ -3753,7 +3744,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         let marker = await waitForStampMarker(in: controller.collectionView, comment: "Comment")
         XCTAssertNotNil(marker)
         XCTAssertEqual(requestedPages.withLock { $0 }, [2])
-        XCTAssertTrue(store.stamp.loaded)
+        XCTAssertEqual(store.stamp.loadState, .loaded)
         XCTAssertTrue(store.pages[0].stamps.isEmpty)
         XCTAssertEqual(store.pages[1].stamps.count, 1)
         XCTAssertTrue(store.pages[2].stamps.isEmpty)
@@ -3787,7 +3778,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.receive(.stamp(.stampsLoadFinished(succeeded: true)))
         await finishSliderPreviewPrefetch(store)
 
-        XCTAssertTrue(store.state.stamp.loaded)
+        XCTAssertEqual(store.state.stamp.loadState, .loaded)
         XCTAssertEqual(store.state.pages.map(\.stamps), [[], [stampOne], [stampTwo], []])
     }
 
@@ -3806,11 +3797,11 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
             $0.$showStamps.withLock { $0 = true }
         }
         await store.receive(.stamp(.loadStamps(["archive"]))) {
-            $0.stamp.loading = true
+            $0.stamp.loadState = .loading
         }
         await store.receive(.stamp(.supportResolved(false))) {
             $0.stamp.supported = false
-            $0.stamp.loading = false
+            $0.stamp.loadState = .idle
         }
         XCTAssertFalse(store.state.canUseStamps)
         XCTAssertFalse(store.state.shouldShowStamps)
@@ -3845,8 +3836,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         store.exhaustivity = .off(showSkippedAssertions: false)
         await store.send(.loadCached)
         await finishSliderPreviewPrefetch(store)
-        XCTAssertFalse(store.state.stamp.loading)
-        XCTAssertFalse(store.state.stamp.loaded)
+        XCTAssertEqual(store.state.stamp.loadState, .idle)
         XCTAssertFalse(store.state.canUseStamps)
     }
 }
@@ -3941,7 +3931,7 @@ private func waitForPageToLoad(
 private func waitForStampsToLoad(
     _ store: StoreOf<ArchiveReaderFeature>
 ) async {
-    for _ in 0..<500 where !store.stamp.loaded {
+    for _ in 0..<500 where store.stamp.loadState != .loaded {
         try? await Task<Never, Never>.sleep(for: .milliseconds(10))
     }
 }
@@ -4782,16 +4772,15 @@ private func makeDirtyReaderState() -> ArchiveReaderFeature.State {
     let target = ChapterMutationTarget(
         readerArchiveId: "one", readerPageNumber: 3, sourceArchiveId: "one", sourcePageNumber: 3
     )
-    state.stamp.creationTarget = StampCreationTarget(
-        sourceArchiveId: "one", sourcePageNumber: 3,
-        position: ArchiveStampPosition(horizontalPercentage: 10, verticalPercentage: 20)
+    state.stamp.loadState = .loading
+    state.stamp.mutation = .creating(
+        target: StampCreationTarget(
+            sourceArchiveId: "one",
+            sourcePageNumber: 3,
+            position: ArchiveStampPosition(horizontalPercentage: 10, verticalPercentage: 20)
+        ),
+        text: "draft"
     )
-    state.stamp.comment = "draft"
-    state.stamp.editingTarget = StampEditingTarget(stampId: "stamp", sourceArchiveId: "one", sourcePageNumber: 3)
-    state.stamp.editText = "edit"
-    state.stamp.requestInFlight = true
-    state.stamp.loading = true
-    state.stamp.loaded = true
     state.chapter.creationTarget = target
     state.chapter.editingTarget = target
     state.chapter.title = "Chapter"
