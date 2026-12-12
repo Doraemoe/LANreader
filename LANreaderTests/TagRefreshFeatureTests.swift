@@ -206,3 +206,122 @@ private func stubTagRefresh(
         )
     }
 }
+
+final class DatabaseSettingsFeatureTests: LANreaderTestCase {
+    @MainActor
+    func testClearDatabaseDeletesTagsResetsLastTagRefreshAndAllowsImmediateTagReload() async throws {
+        try await configureTestServer()
+        stubTagRefresh()
+        let database = try makeTagRefreshDatabase()
+        let expectedSize = try formattedDatabaseSize(database)
+
+        let settingsState = DatabaseSettingsFeature.State()
+        let recentRefresh = Date().timeIntervalSince1970
+        settingsState.$lastTagRefresh.withLock { $0 = recentRefresh }
+        defer { settingsState.$lastTagRefresh.withLock { $0 = 0 } }
+
+        let store = TestStore(initialState: settingsState) {
+            DatabaseSettingsFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+        store.timeout = .seconds(5)
+
+        await store.send(.clearDatabase) {
+            $0.$lastTagRefresh.withLock { $0 = 0 }
+        }
+        await store.receive(.setDatabaseSize) {
+            $0.size = expectedSize
+        }
+
+        XCTAssertTrue(try database.popularTag().isEmpty)
+        XCTAssertEqual(store.state.lastTagRefresh, 0)
+
+        let archiveState = ArchiveListFeature.State(
+            filter: SearchFilter(category: nil, filter: nil),
+            loadOnAppear: false,
+            currentTab: .library
+        )
+        archiveState.$paginateArchiveList = Shared(value: true)
+        archiveState.$searchSort = Shared(value: SearchSort.dateAdded.rawValue)
+        archiveState.$searchSortOrder = Shared(value: SearchSortOrder.desc.rawValue)
+        archiveState.$hideRead = Shared(value: false)
+
+        let archiveStore = TestStore(initialState: archiveState) {
+            ArchiveListFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+        archiveStore.exhaustivity = .off
+        archiveStore.timeout = .seconds(5)
+
+        await archiveStore.send(.load)
+        await archiveStore.receive(.tagsRefreshed)
+        await archiveStore.finish()
+
+        XCTAssertEqual(try database.popularTag().map(\.tag), ["artbook", "artist:blocked"])
+        XCTAssertGreaterThan(archiveStore.state.lastTagRefresh, 0)
+    }
+
+    @MainActor
+    func testClearDatabaseFailureKeepsTagsAndLastTagRefresh() async throws {
+        let writer = try DatabaseQueue()
+        let database = try makeTagRefreshDatabase(writer: writer)
+        try await writer.write { database in
+            try database.execute(sql: """
+                CREATE TEMP TRIGGER fail_tag_delete BEFORE DELETE ON tag
+                BEGIN SELECT RAISE(ABORT, 'test delete failure'); END
+                """)
+        }
+        let expectedSize = try formattedDatabaseSize(database)
+
+        let settingsState = DatabaseSettingsFeature.State()
+        let recentRefresh = Date().timeIntervalSince1970
+        settingsState.$lastTagRefresh.withLock { $0 = recentRefresh }
+        defer { settingsState.$lastTagRefresh.withLock { $0 = 0 } }
+
+        let store = TestStore(initialState: settingsState) {
+            DatabaseSettingsFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+        store.timeout = .seconds(5)
+
+        await store.send(.clearDatabase)
+        await store.receive(.setDatabaseSize) {
+            $0.size = expectedSize
+        }
+
+        XCTAssertEqual(try database.popularTag().map(\.tag), ["artist:original"])
+        XCTAssertEqual(store.state.lastTagRefresh, recentRefresh)
+    }
+
+    @MainActor
+    func testSetDatabaseSizeFormatsSizeAndHandlesDatabaseError() async throws {
+        let writer = try DatabaseQueue()
+        let database = try makeTagRefreshDatabase(writer: writer)
+        let expectedSize = try formattedDatabaseSize(database)
+
+        let store = TestStore(initialState: DatabaseSettingsFeature.State()) {
+            DatabaseSettingsFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+        }
+
+        await store.send(.setDatabaseSize) {
+            $0.size = expectedSize
+        }
+
+        try writer.close()
+        await store.send(.setDatabaseSize) {
+            $0.size = String(localized: "settings.database.error")
+        }
+    }
+
+    private func formattedDatabaseSize(_ database: AppDatabase) throws -> String {
+        let dbSize = try XCTUnwrap(try database.databaseSize())
+        let bcf = ByteCountFormatter()
+        bcf.allowedUnits = [.useMB]
+        return bcf.string(fromByteCount: Int64(dbSize))
+    }
+}

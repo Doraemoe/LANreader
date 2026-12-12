@@ -8,6 +8,7 @@ import Logging
 
     @ObservableState
     public struct State: Equatable {
+        @Shared(.appStorage(SettingsKey.lastTagRefresh)) var lastTagRefresh = 0.0
         var size = ""
     }
 
@@ -23,7 +24,10 @@ import Logging
             switch action {
             case .setDatabaseSize:
                 do {
-                    let dbSize = try database.databaseSize()!
+                    guard let dbSize = try database.databaseSize() else {
+                        state.size = String(localized: "settings.database.error")
+                        return .none
+                    }
                     let bcf = ByteCountFormatter()
                     bcf.allowedUnits = [.useMB]
                     state.size = bcf.string(fromByteCount: Int64(dbSize))
@@ -34,6 +38,7 @@ import Logging
             case .clearDatabase:
                 do {
                     try database.clearDatabase()
+                    state.$lastTagRefresh.withLock { $0 = 0 }
                 } catch {
                     logger.error("failed to clear database. \(error)")
                 }
