@@ -344,7 +344,7 @@ struct ReaderBottomToolbar: View {
                         Button(chapter.name) {
                             store.send(.editChapterTapped(chapter.page))
                         }
-                        .disabled(store.chapter.requestInFlight)
+                        .disabled(store.chapter.mutation.isSubmitting)
                     }
                 } label: {
                     Label("archive.reader.chapters.edit", systemImage: "pencil")
@@ -356,7 +356,7 @@ struct ReaderBottomToolbar: View {
                 } label: {
                     Label("archive.reader.chapter.add", systemImage: "plus")
                 }
-                .disabled(store.chapter.requestInFlight)
+                .disabled(store.chapter.mutation.isSubmitting)
             }
         } label: {
             readerToolbarGlyph(systemImage: "list.bullet.rectangle", tint: Color.indigo)

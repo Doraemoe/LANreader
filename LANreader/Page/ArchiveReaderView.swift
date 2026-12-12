@@ -31,13 +31,13 @@ struct ArchiveReader: View {
             $store.scope(\.$alert, action: \.alert)
         )
         .alert(
-            store.chapter.editingTarget == nil
-                ? "archive.reader.chapter.add"
-                : "archive.reader.chapter.edit.title",
+            store.chapter.mutation.isEditing
+                ? "archive.reader.chapter.edit.title"
+                : "archive.reader.chapter.add",
             isPresented: Binding(
-                get: { store.chapter.creationTarget != nil || store.chapter.editingTarget != nil },
+                get: { store.chapter.mutation.isDraftPresented },
                 set: { isPresented in
-                    if !isPresented, store.chapter.creationTarget != nil || store.chapter.editingTarget != nil {
+                    if !isPresented, store.chapter.mutation.isDraftPresented {
                         store.send(.chapter(.cancelMutation))
                     }
                 }
@@ -46,11 +46,11 @@ struct ArchiveReader: View {
             TextField(
                 "archive.reader.chapter.title.placeholder",
                 text: Binding(
-                    get: { store.chapter.title },
+                    get: { store.chapter.mutation.title },
                     set: { store.send(.chapter(.titleChanged($0))) }
                 )
             )
-            if store.chapter.editingTarget != nil {
+            if store.chapter.mutation.isEditing {
                 Button("delete", role: .destructive) {
                     store.send(.chapter(.confirmDeletion))
                 }
@@ -61,7 +61,7 @@ struct ArchiveReader: View {
             Button("save") {
                 store.send(.chapter(.confirmMutation))
             }
-            .disabled(store.chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(store.chapter.mutation.trimmedTitle.isEmpty)
         }
         .alert(
             store.stamp.mutation.isEditing
