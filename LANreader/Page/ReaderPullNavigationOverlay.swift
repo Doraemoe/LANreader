@@ -31,10 +31,19 @@ final class ReaderPullNavigationOverlay {
         let edgeInset: CGFloat
     }
 
+    private struct ActivePull {
+        let edge: Edge
+        var progress: CGFloat
+        var lastReportedBucket: Int
+        var hapticsFired: Bool
+
+        var isReleaseReady: Bool {
+            progress >= 1
+        }
+    }
+
     private let pullThreshold: CGFloat = 80
-    private var pullEdge: Edge?
-    private var pullProgress: CGFloat = 0 // 0..1
-    private var pullActive = false
+    private var activePull: ActivePull?
     private let pullIndicatorContainer = UIView()
     private let pullArrowView = UIImageView()
     private let pullStatusLabel = UILabel()
@@ -42,8 +51,6 @@ final class ReaderPullNavigationOverlay {
     private let pullStatusBackground = UIVisualEffectView(
         effect: UIBlurEffect(style: .systemUltraThinMaterial)
     )
-    private var lastReportedProgressBucket = -1 // for throttled updates
-    private var pullThresholdCrossedHapticsFired = false
 
     func install(in hostView: UIView) {
         pullStatusBackground.isHidden = true
@@ -89,35 +96,46 @@ final class ReaderPullNavigationOverlay {
             return
         }
 
-        let offset = metrics.offset
-        let maxOffset = metrics.maxOffset
+        let edge: Edge
         let overscroll: CGFloat
-        if offset < 0 && atFirst {
-            overscroll = -offset
-            pullEdge = .previous
-        } else if offset > maxOffset && atLast {
-            overscroll = offset - maxOffset
-            pullEdge = .next
+        if metrics.offset < 0 && atFirst {
+            edge = .previous
+            overscroll = -metrics.offset
+        } else if metrics.offset > metrics.maxOffset && atLast {
+            edge = .next
+            overscroll = metrics.offset - metrics.maxOffset
         } else {
             endInteraction()
             return
         }
 
-        pullActive = overscroll > 0
-        pullProgress = min(1, overscroll / pullThreshold)
+        let progress = min(1, overscroll / pullThreshold)
         // Throttle UI updates to avoid excessive layout work (bucket by 5%)
-        let bucket = Int(pullProgress * 20) // 0..20
-        guard bucket != lastReportedProgressBucket else { return }
-        lastReportedProgressBucket = bucket
-        updatePullViews(overscroll: overscroll, axis: metrics.axis, in: hostView, context: context)
+        let bucket = Int(progress * 20) // 0..20
+        var pull: ActivePull
+        if var current = activePull, current.edge == edge {
+            current.progress = progress
+            if bucket == current.lastReportedBucket {
+                activePull = current
+                return
+            }
+            current.lastReportedBucket = bucket
+            pull = current
+        } else {
+            pull = ActivePull(edge: edge, progress: progress, lastReportedBucket: bucket, hapticsFired: false)
+        }
+        updatePullViews(pull: &pull, axis: metrics.axis, in: hostView, context: context)
+        activePull = pull
     }
 
     func completeInteraction(context: ReaderPullNavigationContext) -> Edge? {
         defer { endInteraction() }
-        guard pullActive && pullProgress >= 1, let edge = pullEdge else { return nil }
-        let atArchiveBoundary = (edge == .previous && context.atFirstArchive)
-            || (edge == .next && context.atLastArchive)
-        return atArchiveBoundary ? nil : edge
+        guard let pull = activePull, pull.isReleaseReady else { return nil }
+        return isAtArchiveBoundary(edge: pull.edge, context: context) ? nil : pull.edge
+    }
+
+    private func isAtArchiveBoundary(edge: Edge, context: ReaderPullNavigationContext) -> Bool {
+        (edge == .previous && context.atFirstArchive) || (edge == .next && context.atLastArchive)
     }
 
     static func symbolName(
@@ -196,12 +214,11 @@ final class ReaderPullNavigationOverlay {
     }
 
     private func layoutPullIndicator(
-        overscroll: CGFloat,
+        pull: ActivePull,
         axis: NSLayoutConstraint.Axis,
         in hostView: UIView,
         isRTLReading: Bool
     ) {
-        guard let edge = pullEdge else { return }
         let iconSize: CGFloat = 36
         let cardHeight: CGFloat = 52
         let horizontalPadding: CGFloat = 12
@@ -212,11 +229,10 @@ final class ReaderPullNavigationOverlay {
             horizontalPadding: horizontalPadding,
             spacing: spacing
         )
-        let progress = min(1, overscroll / pullThreshold)
-        let edgeInset = 16 + progress * 14
+        let edgeInset = 16 + pull.progress * 14
         let cardFrame = pullCardFrame(
             CardPlacement(
-                edge: edge,
+                edge: pull.edge,
                 axis: axis,
                 isRTLReading: isRTLReading,
                 cardSize: CGSize(width: cardWidth, height: cardHeight),
@@ -304,56 +320,57 @@ final class ReaderPullNavigationOverlay {
         )
     }
 
+    private func statusText(for edge: Edge, atArchiveBoundary: Bool, releaseReady: Bool) -> String {
+        if atArchiveBoundary {
+            return edge == .previous
+                ? String(localized: "archive.read.first")
+                : String(localized: "archive.read.last")
+        }
+        if releaseReady {
+            return String(localized: "archive.read.load")
+        }
+        return edge == .previous
+            ? String(localized: "archive.read.previous")
+            : String(localized: "archive.read.next")
+    }
+
     private func updatePullViews(
-        overscroll: CGFloat,
+        pull: inout ActivePull,
         axis: NSLayoutConstraint.Axis,
         in hostView: UIView,
         context: ReaderPullNavigationContext
     ) {
-        guard pullActive, let edge = pullEdge else { return }
         pullIndicatorContainer.isHidden = false
         pullStatusBackground.isHidden = false
         pullStatusLabel.isHidden = false
-        let atArchiveBoundary = (edge == .previous && context.atFirstArchive)
-            || (edge == .next && context.atLastArchive)
-        let flipped = !atArchiveBoundary && pullProgress >= 1
+        let atArchiveBoundary = isAtArchiveBoundary(edge: pull.edge, context: context)
+        let flipped = !atArchiveBoundary && pull.isReleaseReady
         let isRTLReading = context.readDirection == .rightLeft
         pullArrowView.image = UIImage(
-            systemName: Self.symbolName(for: edge, axis: axis, isRTLReading: isRTLReading, flipped: flipped)
+            systemName: Self.symbolName(for: pull.edge, axis: axis, isRTLReading: isRTLReading, flipped: flipped)
         )
-
-        if atArchiveBoundary {
-            pullStatusLabel.text = edge == .previous
-                ? String(localized: "archive.read.first")
-                : String(localized: "archive.read.last")
-        } else if flipped {
-            pullStatusLabel.text = String(localized: "archive.read.load")
-        } else {
-            pullStatusLabel.text = edge == .previous
-                ? String(localized: "archive.read.previous")
-                : String(localized: "archive.read.next")
-        }
-        layoutPullIndicator(overscroll: overscroll, axis: axis, in: hostView, isRTLReading: isRTLReading)
-        updatePullStyle(atArchiveBoundary: atArchiveBoundary, releaseReady: flipped)
-        if flipped && !pullThresholdCrossedHapticsFired {
+        pullStatusLabel.text = statusText(for: pull.edge, atArchiveBoundary: atArchiveBoundary, releaseReady: flipped)
+        layoutPullIndicator(pull: pull, axis: axis, in: hostView, isRTLReading: isRTLReading)
+        updatePullStyle(progress: pull.progress, atArchiveBoundary: atArchiveBoundary, releaseReady: flipped)
+        if flipped && !pull.hapticsFired {
             let generator = UIImpactFeedbackGenerator(style: .medium)
             generator.prepare()
             generator.impactOccurred()
-            pullThresholdCrossedHapticsFired = true
+            pull.hapticsFired = true
         } else if !flipped {
-            pullThresholdCrossedHapticsFired = false
+            pull.hapticsFired = false
         }
-        let alpha = min(1, 0.3 + pullProgress * 0.7)
+        let alpha = min(1, 0.3 + pull.progress * 0.7)
         pullArrowView.alpha = alpha
         pullStatusLabel.alpha = alpha
         pullStatusBackground.alpha = alpha
         pullStatusBackground.transform = CGAffineTransform(
-            scaleX: 0.96 + pullProgress * 0.04,
-            y: 0.96 + pullProgress * 0.04
+            scaleX: 0.96 + pull.progress * 0.04,
+            y: 0.96 + pull.progress * 0.04
         )
     }
 
-    private func updatePullStyle(atArchiveBoundary: Bool, releaseReady: Bool) {
+    private func updatePullStyle(progress: CGFloat, atArchiveBoundary: Bool, releaseReady: Bool) {
         let tintColor: UIColor = if atArchiveBoundary {
             .tertiaryLabel
         } else if releaseReady {
@@ -366,19 +383,15 @@ final class ReaderPullNavigationOverlay {
         pullIndicatorContainer.backgroundColor = tintColor.withAlphaComponent(releaseReady ? 0.18 : 0.10)
         pullStatusBackground.layer.borderColor = tintColor.withAlphaComponent(releaseReady ? 0.34 : 0.14).cgColor
         pullProgressView.progressTintColor = tintColor
-        pullProgressView.setProgress(Float(pullProgress), animated: false)
+        pullProgressView.setProgress(Float(progress), animated: false)
     }
 
     private func endInteraction() {
-        pullActive = false
-        pullEdge = nil
-        pullProgress = 0
-        lastReportedProgressBucket = -1
+        activePull = nil
         pullIndicatorContainer.isHidden = true
         pullStatusLabel.isHidden = true
         pullStatusBackground.isHidden = true
         pullStatusBackground.transform = .identity
         pullProgressView.setProgress(0, animated: false)
-        pullThresholdCrossedHapticsFired = false
     }
 }
