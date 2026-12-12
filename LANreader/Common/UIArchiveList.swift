@@ -315,11 +315,7 @@ extension UIArchiveListViewController: UICollectionViewDelegate {
         forItemAt indexPath: IndexPath
     ) {
         guard indexPath.item == collectionView.numberOfItems(inSection: 0) - 1,
-              store.paginationActive == false,
-              store.selectMode != .active,
-              store.searchSort != SearchSort.random.rawValue,
-              store.loading == false,
-              store.archives.count < store.total else {
+              store.canAppendMoreArchives else {
             return
         }
         Task {

@@ -8,8 +8,16 @@ extension ArchiveListFeature {
         let ids = state.selected.sorted()
         let previous = state.cachingArchiveIds
         let effects = ids.map { cacheArchive(state: &state, id: $0) }
-        state.batchCachingArchiveIds.formUnion(state.cachingArchiveIds.subtracting(previous))
-        state.selected.formIntersection(state.batchCachingArchiveIds)
+        let newlyQueuedIds = state.cachingArchiveIds.subtracting(previous)
+        if !newlyQueuedIds.isEmpty {
+            if var progress = state.batchCacheProgress {
+                progress.pendingArchiveIds.formUnion(newlyQueuedIds)
+                state.batchCacheProgress = progress
+            } else {
+                state.batchCacheProgress = BatchCacheProgress(pendingArchiveIds: newlyQueuedIds)
+            }
+        }
+        state.selected.formIntersection(state.batchCacheProgress?.pendingArchiveIds ?? [])
         return .merge(effects)
     }
 
@@ -48,7 +56,8 @@ extension ArchiveListFeature {
         succeeded: Bool,
         error: String? = nil
     ) -> EffectOf<Self> {
-        guard state.batchCachingArchiveIds.remove(id) != nil else {
+        guard var progress = state.batchCacheProgress,
+              progress.pendingArchiveIds.remove(id) != nil else {
             if succeeded {
                 return .run { _ in
                     await notificationBanner.showSuccess(String(localized: "archive.cache.added"))
@@ -62,20 +71,21 @@ extension ArchiveListFeature {
             return .none
         }
         if let error {
-            state.batchCacheErrors.insert(error)
+            progress.errors.insert(error)
         }
         if succeeded { state.selected.remove(id) }
-        state.batchCacheHadSuccess = state.batchCacheHadSuccess || succeeded
-        guard state.batchCachingArchiveIds.isEmpty else { return .none }
-        let errors = state.batchCacheErrors.sorted().joined(separator: "\n")
-        let hadSuccess = state.batchCacheHadSuccess
-        state.batchCacheErrors.removeAll()
-        state.batchCacheHadSuccess = false
+        progress.hadSuccess = progress.hadSuccess || succeeded
+        guard progress.pendingArchiveIds.isEmpty else {
+            state.batchCacheProgress = progress
+            return .none
+        }
+        state.batchCacheProgress = nil
+        let errors = progress.errors.sorted().joined(separator: "\n")
         if !errors.isEmpty {
             return .run { _ in
                 await notificationBanner.showError(errors)
             }
-        } else if hadSuccess {
+        } else if progress.hadSuccess {
             return .run { _ in
                 await notificationBanner.showSuccess(String(localized: "archive.cache.added"))
             }

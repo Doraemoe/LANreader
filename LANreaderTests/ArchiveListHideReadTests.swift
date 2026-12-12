@@ -97,6 +97,39 @@ final class ArchiveListHideReadTests: LANreaderTestCase {
 
         XCTAssertEqual(store.state.archivesToDisplay.ids.elements, ["unread-1", "unread-2", "unread-3"])
     }
+
+    @MainActor
+    func testCanAppendMoreArchivesReflectsModeSelectionLoadingAndRemainingTotal() {
+        var state = makeHideReadScrollState()
+        state.archives = [GridFeature.State(archive: Shared(value: makeSearchArchive(id: "read-0", read: true)))]
+        state.total = 3
+        XCTAssertTrue(state.canAppendMoreArchives)
+        XCTAssertTrue(state.canAppendHiddenArchives)
+
+        state.$paginateArchiveList = Shared(value: true)
+        XCTAssertFalse(state.canAppendMoreArchives)
+        state.$paginateArchiveList = Shared(value: false)
+
+        state.$searchSort = Shared(value: SearchSort.random.rawValue)
+        XCTAssertFalse(state.canAppendMoreArchives)
+        state.$searchSort = Shared(value: SearchSort.dateAdded.rawValue)
+
+        state.selectMode = .active
+        XCTAssertFalse(state.canAppendMoreArchives)
+        state.selectMode = .inactive
+
+        state.loading = true
+        XCTAssertFalse(state.canAppendMoreArchives)
+        state.loading = false
+
+        state.total = 1
+        XCTAssertFalse(state.canAppendMoreArchives)
+        state.total = 3
+
+        state.$hideRead = Shared(value: false)
+        XCTAssertTrue(state.canAppendMoreArchives)
+        XCTAssertFalse(state.canAppendHiddenArchives)
+    }
 }
 
 @MainActor

@@ -7,6 +7,12 @@ import SwiftUI
 @Reducer public struct ArchiveListFeature: Sendable {
     let logger = Logger(label: "ArchiveListFeature")
 
+    public struct BatchCacheProgress: Equatable, Sendable {
+        var pendingArchiveIds: Set<String>
+        var hadSuccess = false
+        var errors: Set<String> = []
+    }
+
     @ObservableState
     public struct State: Equatable, Sendable {
         @SharedReader(.appStorage(SettingsKey.lanraragiUrl)) var lanraragiUrl = ""
@@ -29,9 +35,7 @@ import SwiftUI
         var batchActionInProgress = false
         var total: Int = 0
         var cachingArchiveIds: Set<String> = []
-        var batchCachingArchiveIds: Set<String> = []
-        var batchCacheHadSuccess = false
-        var batchCacheErrors: Set<String> = []
+        var batchCacheProgress: BatchCacheProgress?
         var preserveSelectionOnNextPopulate = false
         var currentTab: TabName
 
@@ -500,8 +504,12 @@ extension ArchiveListFeature.State {
         paginationActive && pageCount > 1
     }
 
+    var canAppendMoreArchives: Bool {
+        !paginationActive && searchSort != SearchSort.random.rawValue
+            && selectMode != .active && !loading && archives.count < total
+    }
+
     var canAppendHiddenArchives: Bool {
-        hideRead && !paginationActive && searchSort != SearchSort.random.rawValue
-            && selectMode != .active && archives.count < total
+        hideRead && canAppendMoreArchives
     }
 }

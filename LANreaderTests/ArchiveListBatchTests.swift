@@ -386,7 +386,9 @@ final class ArchiveListBatchTests: LANreaderTestCase {
         state.archivesToDisplay = state.archives
         state.selectMode = .active
         state.cachingArchiveIds = ["archive-0", "archive-1", "archive-2"]
-        state.batchCachingArchiveIds = state.cachingArchiveIds
+        state.batchCacheProgress = ArchiveListFeature.BatchCacheProgress(
+            pendingArchiveIds: state.cachingArchiveIds
+        )
         state.selected = .init(state.cachingArchiveIds)
         let recorder = NotificationBannerRecorder()
         let store = TestStore(initialState: state) {
@@ -397,15 +399,14 @@ final class ArchiveListBatchTests: LANreaderTestCase {
         for id in ["archive-0", "archive-1"] {
             await store.send(.cacheArchiveFailed(id, "Failed")) {
                 $0.cachingArchiveIds.remove(id)
-                $0.batchCachingArchiveIds.remove(id)
-                $0.batchCacheErrors = ["Failed"]
+                $0.batchCacheProgress?.pendingArchiveIds.remove(id)
+                $0.batchCacheProgress?.errors = ["Failed"]
             }
             XCTAssertTrue(recorder.errorMessages.isEmpty)
         }
         await store.send(.cacheArchiveFinished("archive-2")) {
             $0.cachingArchiveIds = []
-            $0.batchCachingArchiveIds = []
-            $0.batchCacheErrors = []
+            $0.batchCacheProgress = nil
             $0.selected.remove("archive-2")
         }
         await store.finish()
@@ -420,7 +421,9 @@ final class ArchiveListBatchTests: LANreaderTestCase {
     func testBatchDownloadReportsSuccessOnlyAfterLastArchive() async {
         var state = makePaginatedArchiveListState()
         state.cachingArchiveIds = ["a", "b"]
-        state.batchCachingArchiveIds = state.cachingArchiveIds
+        state.batchCacheProgress = ArchiveListFeature.BatchCacheProgress(
+            pendingArchiveIds: state.cachingArchiveIds
+        )
         let recorder = NotificationBannerRecorder()
         let store = TestStore(initialState: state) {
             ArchiveListFeature()
@@ -429,17 +432,50 @@ final class ArchiveListBatchTests: LANreaderTestCase {
         }
         await store.send(.cacheArchiveFinished("a")) {
             $0.cachingArchiveIds = ["b"]
-            $0.batchCachingArchiveIds = ["b"]
-            $0.batchCacheHadSuccess = true
+            $0.batchCacheProgress = ArchiveListFeature.BatchCacheProgress(
+                pendingArchiveIds: ["b"],
+                hadSuccess: true
+            )
         }
         XCTAssertTrue(recorder.successMessages.isEmpty)
         await store.send(.cacheArchiveFinished("b")) {
             $0.cachingArchiveIds = []
-            $0.batchCachingArchiveIds = []
-            $0.batchCacheHadSuccess = false
+            $0.batchCacheProgress = nil
         }
         await store.finish()
         XCTAssertEqual(recorder.successMessages, [String(localized: "archive.cache.added")])
+    }
+
+    @MainActor
+    func testBatchDownloadSkipsAlreadyCachedArchivesWithoutCreatingBatchProgress() async throws {
+        let database = try makeArchiveListTestDatabase()
+        for id in ["archive-0", "archive-1"] {
+            var cache = ArchiveCache(
+                id: id, title: id, tags: "", thumbnail: nil, cached: true,
+                totalPages: 1, toc: nil, lastUpdate: Date(timeIntervalSince1970: 1)
+            )
+            try database.saveCache(&cache)
+        }
+        var state = makePaginatedArchiveListState()
+        state.archives = expectedArchiveListGridStates(in: &state, count: 2)
+        state.archivesToDisplay = state.archives
+        state.selectMode = .active
+        state.selected = ["archive-0", "archive-1"]
+        let recorder = NotificationBannerRecorder()
+        let store = TestStore(initialState: state) {
+            ArchiveListFeature()
+        } withDependencies: {
+            $0.appDatabase = database
+            $0.notificationBanner = recorder.client
+        }
+
+        await store.send(.cacheSelected) {
+            $0.selected = []
+        }
+        await store.finish()
+        XCTAssertNil(store.state.batchCacheProgress)
+        XCTAssertTrue(recorder.successMessages.isEmpty)
+        XCTAssertTrue(recorder.errorMessages.isEmpty)
     }
 
     @MainActor
