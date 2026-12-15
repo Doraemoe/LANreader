@@ -69,7 +69,7 @@ private func appendCachedReader(
     to path: inout StackState<ArchiveFlowPath.State>
 ) {
     let allArchives = cacheState.archives
-        .filter { cacheState.downloading[$0.id] == nil }
+        .filter { cacheState.downloads[$0.id] == nil }
         .map(\.$archive)
     path.append(
         .reader(
