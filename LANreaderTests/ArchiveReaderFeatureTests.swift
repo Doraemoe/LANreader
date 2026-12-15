@@ -2022,13 +2022,13 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
                     cached: true
                 )
             ]
-            $0.downloading[id] = PageProgress(current: 0, total: 3)
+            $0.downloads[id] = CacheFeature.DownloadState(current: 0, total: 3)
         }
         await store.receive(.updateProgressInDownloading(id, 1)) {
-            $0.downloading[id]?.current = 1
+            $0.downloads[id]?.current = 1
         }
         await store.receive(.cacheDownloadFailed(id)) {
-            $0.failedDownloads.insert(id)
+            $0.downloads[id]?.phase = .failed
         }
         await task.finish()
 
@@ -2077,10 +2077,10 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
                     cached: true
                 )
             ]
-            $0.downloading[id] = PageProgress(current: 0, total: 2)
+            $0.downloads[id] = CacheFeature.DownloadState(current: 0, total: 2)
         }
         await store.receive(.removeItemFromDownloading(id)) {
-            $0.downloading.removeValue(forKey: id)
+            $0.downloads.removeValue(forKey: id)
         }
         await task.finish()
 

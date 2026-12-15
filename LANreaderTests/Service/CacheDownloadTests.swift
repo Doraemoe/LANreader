@@ -132,14 +132,14 @@ final class CacheDownloadTests: LANreaderTestCase {
         store.timeout = .seconds(5)
         store.exhaustivity = .off
         let task = await store.send(.retryCache(id)) {
-            $0.failedDownloads.remove(id); $0.retryingDownloads.insert(id)
+            $0.downloads[id]?.phase = .retrying
         }
         await store.send(.retryCache(id))
         allowFiles.signal()
-        await store.receive(.retryCacheFinished(id)) { $0.retryingDownloads.remove(id) }
+        await store.receive(.retryCacheFinished(id)) { $0.downloads[id]?.phase = .downloading }
         try await waitForCacheDownloads(cacheService, archiveId: id)
         await receiveCompletionAfterDownloads(store, clock: clock, archiveId: id) {
-            $0.downloading.removeValue(forKey: id)
+            $0.downloads.removeValue(forKey: id)
         }
         await task.finish()
         XCTAssertEqual(requests.withLock { $0 }, ["/cache-feature/2"])
@@ -165,9 +165,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         await store.send(.retryCache(id))
         await store.receive(\.retryCacheFailed)
         await store.finish()
-        XCTAssertEqual(store.state.downloading[id]?.current, 1)
-        XCTAssertEqual(store.state.failedDownloads, [id])
-        XCTAssertTrue(store.state.retryingDownloads.isEmpty)
+        XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .failed))
         XCTAssertFalse(recorder.errorMessages.isEmpty)
     }
 
@@ -193,7 +191,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         await store.receive(.updateProgressInDownloading(id, 1))
         await store.receive(.cacheDownloadFailed(id))
         await task.finish()
-        XCTAssertEqual(store.state.failedDownloads, [id])
+        XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .failed))
         XCTAssertEqual(try database.readCache(id)?.cached, false)
     }
 
@@ -467,7 +465,7 @@ final class CacheDownloadTests: LANreaderTestCase {
             archiveId: id, pages: cacheTestPages(id: id, pathPrefix: "/cache-feature-remove/")
         )
         var initialState = CacheFeature.State()
-        initialState.downloading[id] = PageProgress(current: 0, total: 3)
+        initialState.downloads[id] = CacheFeature.DownloadState(current: 0, total: 3)
         let store = TestStore(initialState: initialState) { CacheFeature() } withDependencies: {
             $0.appDatabase = database
             $0.cacheDownloadService = cacheService
@@ -476,7 +474,7 @@ final class CacheDownloadTests: LANreaderTestCase {
         store.timeout = .seconds(5)
         store.exhaustivity = .off
 
-        await store.send(.removeCache(id)) { $0.downloading.removeValue(forKey: id) }
+        await store.send(.removeCache(id)) { $0.downloads.removeValue(forKey: id) }
         await store.finish()
         try await waitForCacheDownloads(cacheService, archiveId: id)
         try await Task.sleep(for: .milliseconds(500))
@@ -566,6 +564,93 @@ extension CacheDownloadTests {
         XCTAssertFalse(activeIDs.contains(id))
     }
 
+    @MainActor
+    func testReloadWhileRetryingAndFailedIsolatesPollingRemovalAndReaderEligibility() async throws {
+        let readyID = "ready-" + UUID().uuidString, retryingID = "retrying-" + UUID().uuidString
+        let failedID = "failed-" + UUID().uuidString
+        let (database, retryingFolder, failedFolder, allowFiles) = try prepareReloadTest(
+            readyID: readyID, retryingID: retryingID, failedID: failedID
+        )
+        defer {
+            allowFiles.signal()
+            for folder in [retryingFolder, failedFolder] { try? FileManager.default.removeItem(at: folder) }
+        }
+        let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
+        let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
+            $0.appDatabase = database; $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService; $0.continuousClock = clock
+        }
+        store.timeout = .seconds(5); store.exhaustivity = .off
+
+        await store.send(.load).finish()
+        await store.skipReceivedActions()
+        XCTAssertEqual(store.state.downloads[retryingID], .init(current: 1, total: 2, phase: .failed))
+        XCTAssertEqual(store.state.downloads[failedID], .init(current: 1, total: 2, phase: .failed))
+        XCTAssertTrue(store.state.pollableDownloads.isEmpty)
+
+        let retryTask = await store.send(.retryCache(retryingID))
+        let reloadTask = await store.send(.load)
+        XCTAssertEqual(store.state.downloads[retryingID], .init(current: 1, total: 2, phase: .retrying))
+        XCTAssertEqual(store.state.downloads[failedID], .init(current: 0, total: 2, phase: .downloading))
+        XCTAssertEqual(Array(store.state.pollableDownloads.keys), [failedID])
+        await store.receive(.updateProgressInDownloading(failedID, 1))
+        await store.receive(.cacheDownloadFailed(failedID))
+        await reloadTask.finish()
+        XCTAssertEqual(store.state.downloads[failedID], .init(current: 1, total: 2, phase: .failed))
+
+        await store.send(.cacheDownloadFailed(retryingID))
+        XCTAssertEqual(store.state.downloads[retryingID]?.phase, .retrying)
+        XCTAssertEqual(readerArchiveIDs(from: store.state, openArchiveId: readyID), [readyID])
+
+        await store.send(.removeCache(failedID)).finish()
+        XCTAssertNil(store.state.archives[id: failedID])
+        XCTAssertNil(store.state.downloads[failedID])
+        XCTAssertNil(try database.readCache(failedID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failedFolder.path))
+        XCTAssertEqual(store.state.downloads[retryingID]?.phase, .retrying)
+
+        allowFiles.signal()
+        await store.receive(.retryCacheFinished(retryingID))
+        XCTAssertEqual(Array(store.state.pollableDownloads.keys), [retryingID])
+        try await waitForCacheDownloads(cacheService, archiveId: retryingID)
+        await receiveCompletionAfterDownloads(store, clock: clock, archiveId: retryingID)
+        await retryTask.finish()
+        XCTAssertTrue(store.state.downloads.isEmpty)
+        XCTAssertEqual(try database.readCache(retryingID)?.cached, true)
+        XCTAssertEqual(Set(readerArchiveIDs(from: store.state, openArchiveId: readyID)), [readyID, retryingID])
+    }
+
+    @MainActor
+    func testReloadCancelsStaleRetryWhenArchiveBecomesCached() async throws {
+        let id = "cacheReloadCompleted-" + UUID().uuidString
+        let allowFiles = stubRetryExtraction(
+            archiveID: id, pathPrefix: "/cache-reload-complete/", imageData: cacheTestImageData()
+        )
+        defer { allowFiles.signal() }
+        let database = try AppDatabase(DatabaseQueue())
+        var cache = cacheTestRecord(id: id)
+        try database.saveCache(&cache)
+        let recorder = NotificationBannerRecorder()
+        let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
+        let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
+            $0.appDatabase = database; $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService; $0.continuousClock = clock
+            $0.notificationBanner = recorder.client
+        }
+        store.timeout = .seconds(5); store.exhaustivity = .off
+
+        let retryTask = await store.send(.retryCache(id))
+        XCTAssertEqual(store.state.downloads[id]?.phase, .retrying)
+        _ = try database.updateCached(id)
+        await store.send(.load).finish()
+        XCTAssertTrue(store.state.downloads.isEmpty)
+
+        allowFiles.signal()
+        await retryTask.finish()
+        XCTAssertTrue(store.state.downloads.isEmpty)
+        XCTAssertTrue(recorder.errorMessages.isEmpty)
+        XCTAssertEqual(try database.readCache(id)?.cached, true)
+    }
 }
 
 @MainActor
@@ -658,14 +743,55 @@ private func waitForCacheDownloads(_ service: CacheDownloadService, archiveId: S
     }
 }
 
-private func cacheTestRecord(id: String) -> ArchiveCache {
-    ArchiveCache(id: id, title: "Archive", tags: "", thumbnail: nil, cached: false,
+private func cacheTestRecord(id: String, cached: Bool = false) -> ArchiveCache {
+    ArchiveCache(id: id, title: "Archive", tags: "", thumbnail: nil, cached: cached,
                  totalPages: 2, toc: [ArchiveChapter(name: "Chapter", page: 1)], lastUpdate: Date(), progress: 1)
 }
 
 private func failedCacheState(id: String) -> CacheFeature.State {
     var state = CacheFeature.State()
-    state.downloading[id] = PageProgress(current: 1, total: 2)
-    state.failedDownloads.insert(id)
+    state.downloads[id] = CacheFeature.DownloadState(current: 1, total: 2, phase: .failed)
     return state
+}
+
+private func prepareReloadTest(
+    readyID: String, retryingID: String, failedID: String
+) throws -> (AppDatabase, URL, URL, DispatchSemaphore) {
+    let good = cacheTestImageData()
+    let folders = try [retryingID, failedID].map { id -> URL in
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try good.write(to: folder.appendingPathComponent("1.jpg"))
+        return folder
+    }
+    let database = try AppDatabase(DatabaseQueue())
+    for (id, cached) in [(readyID, true), (retryingID, false), (failedID, false)] {
+        var record = cacheTestRecord(id: id, cached: cached)
+        try database.saveCache(&record)
+    }
+    let allowFiles = stubRetryExtraction(archiveID: retryingID, pathPrefix: "/cache-reload-retry/", imageData: good)
+    return (database, folders[0], folders[1], allowFiles)
+}
+
+private func stubRetryExtraction(archiveID: String, pathPrefix: String, imageData: Data) -> DispatchSemaphore {
+    let allowFiles = DispatchSemaphore(value: 0)
+    stub(condition: isHost("localhost") && isPath("/api/archives/\(archiveID)/files") && isMethodGET()) { @Sendable _ in
+        _ = allowFiles.wait(timeout: .now() + 5)
+        return HTTPStubsResponse(jsonObject: ["pages": [".\(pathPrefix)1", ".\(pathPrefix)2"]],
+                                 statusCode: 200, headers: ["Content-Type": "application/json"])
+    }
+    stub(condition: isHost("localhost") && pathStartsWith(pathPrefix)) { @Sendable _ in
+        HTTPStubsResponse(data: imageData, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+    }
+    return allowFiles
+}
+
+private func readerArchiveIDs(from cacheState: CacheFeature.State, openArchiveId: String) -> [String] {
+    var path = StackState<ArchiveFlowPath.State>([.cache(cacheState)])
+    reduceArchiveFlowPath(
+        path: &path,
+        action: .element(id: path.ids[0], action: .cache(.openReader(archiveId: openArchiveId, fromStart: false)))
+    )
+    guard let readerID = path.ids.last, case let .reader(readerState) = path[id: readerID] else { return [] }
+    return Array(readerState.allArchives.ids)
 }
