@@ -568,16 +568,11 @@ extension CacheDownloadTests {
     func testReloadWhileRetryingAndFailedIsolatesPollingRemovalAndReaderEligibility() async throws {
         let readyID = "ready-" + UUID().uuidString, retryingID = "retrying-" + UUID().uuidString
         let failedID = "failed-" + UUID().uuidString
-        let (database, retryingFolder, failedFolder, allowFiles) = try prepareReloadTest(
-            readyID: readyID, retryingID: retryingID, failedID: failedID
-        )
-        defer {
-            allowFiles.signal()
-            for folder in [retryingFolder, failedFolder] { try? FileManager.default.removeItem(at: folder) }
-        }
+        let fixture = try ReloadFixture(readyID: readyID, retryingID: retryingID, failedID: failedID)
+        defer { fixture.cleanUp() }
         let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
         let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
-            $0.appDatabase = database; $0.lanraragiService = service
+            $0.appDatabase = fixture.database; $0.lanraragiService = service
             $0.cacheDownloadService = cacheService; $0.continuousClock = clock
         }
         store.timeout = .seconds(5); store.exhaustivity = .off
@@ -605,18 +600,18 @@ extension CacheDownloadTests {
         await store.send(.removeCache(failedID)).finish()
         XCTAssertNil(store.state.archives[id: failedID])
         XCTAssertNil(store.state.downloads[failedID])
-        XCTAssertNil(try database.readCache(failedID))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: failedFolder.path))
+        XCTAssertNil(try fixture.database.readCache(failedID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.folders[1].path))
         XCTAssertEqual(store.state.downloads[retryingID]?.phase, .retrying)
 
-        allowFiles.signal()
+        fixture.allowFiles.signal()
         await store.receive(.retryCacheFinished(retryingID))
         XCTAssertEqual(Array(store.state.pollableDownloads.keys), [retryingID])
         try await waitForCacheDownloads(cacheService, archiveId: retryingID)
         await receiveCompletionAfterDownloads(store, clock: clock, archiveId: retryingID)
         await retryTask.finish()
         XCTAssertTrue(store.state.downloads.isEmpty)
-        XCTAssertEqual(try database.readCache(retryingID)?.cached, true)
+        XCTAssertEqual(try fixture.database.readCache(retryingID)?.cached, true)
         XCTAssertEqual(Set(readerArchiveIDs(from: store.state, openArchiveId: readyID)), [readyID, retryingID])
     }
 
@@ -754,23 +749,31 @@ private func failedCacheState(id: String) -> CacheFeature.State {
     return state
 }
 
-private func prepareReloadTest(
-    readyID: String, retryingID: String, failedID: String
-) throws -> (AppDatabase, URL, URL, DispatchSemaphore) {
-    let good = cacheTestImageData()
-    let folders = try [retryingID, failedID].map { id -> URL in
-        let folder = PageStorage.cachePath!.appendingPathComponent(id)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try good.write(to: folder.appendingPathComponent("1.jpg"))
-        return folder
+private struct ReloadFixture {
+    let database: AppDatabase
+    let folders: [URL]
+    let allowFiles: DispatchSemaphore
+
+    init(readyID: String, retryingID: String, failedID: String) throws {
+        let good = cacheTestImageData()
+        folders = try [retryingID, failedID].map { id -> URL in
+            let folder = PageStorage.cachePath!.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try good.write(to: folder.appendingPathComponent("1.jpg"))
+            return folder
+        }
+        database = try AppDatabase(DatabaseQueue())
+        for (id, cached) in [(readyID, true), (retryingID, false), (failedID, false)] {
+            var record = cacheTestRecord(id: id, cached: cached)
+            try database.saveCache(&record)
+        }
+        allowFiles = stubRetryExtraction(archiveID: retryingID, pathPrefix: "/cache-reload-retry/", imageData: good)
     }
-    let database = try AppDatabase(DatabaseQueue())
-    for (id, cached) in [(readyID, true), (retryingID, false), (failedID, false)] {
-        var record = cacheTestRecord(id: id, cached: cached)
-        try database.saveCache(&record)
+
+    func cleanUp() {
+        allowFiles.signal()
+        for folder in folders { try? FileManager.default.removeItem(at: folder) }
     }
-    let allowFiles = stubRetryExtraction(archiveID: retryingID, pathPrefix: "/cache-reload-retry/", imageData: good)
-    return (database, folders[0], folders[1], allowFiles)
 }
 
 private func stubRetryExtraction(archiveID: String, pathPrefix: String, imageData: Data) -> DispatchSemaphore {
