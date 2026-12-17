@@ -7,6 +7,8 @@ import OHHTTPStubsSwift
 import os
 @testable import LANreader
 
+// swiftlint:disable file_length
+
 final class CacheDownloadTests: LANreaderTestCase {
     private let testConnection = ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey)
 
@@ -175,24 +177,44 @@ final class CacheDownloadTests: LANreaderTestCase {
         let folder = PageStorage.cachePath!.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        try cacheTestImageData().write(to: folder.appendingPathComponent("1.jpg"))
+        let good = cacheTestImageData()
+        try good.write(to: folder.appendingPathComponent("1.jpg"))
+        try Data("error".utf8).write(to: folder.appendingPathComponent("2.jpg"))
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(id)/files") && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(jsonObject: ["pages": ["./cache-relaunch/1", "./cache-relaunch/2"]],
+                              statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+        stub(condition: isHost("localhost") && pathStartsWith("/cache-relaunch/")) { @Sendable request in
+            requests.withLock { $0.append(request.url!.path) }
+            return HTTPStubsResponse(data: good, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+        }
         let database = try AppDatabase(DatabaseQueue())
         var cache = cacheTestRecord(id: id)
         try database.saveCache(&cache)
+        let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
         let store = TestStore(initialState: CacheFeature.State()) { CacheFeature() } withDependencies: {
-            $0.appDatabase = database
-            $0.lanraragiService = Self.makeService()
-            $0.cacheDownloadService = Self.makeCacheService()
-            $0.continuousClock = TestClock()
+            $0.appDatabase = database; $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService; $0.continuousClock = clock
         }
-        store.timeout = .seconds(5)
-        store.exhaustivity = .off
+        store.timeout = .seconds(5); store.exhaustivity = .off
         let task = await store.send(.load)
         await store.receive(.updateProgressInDownloading(id, 1))
         await store.receive(.cacheDownloadFailed(id))
         await task.finish()
         XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .failed))
         XCTAssertEqual(try database.readCache(id)?.cached, false)
+
+        let retryTask = await store.send(.retryCache(id))
+        await store.receive(.retryCacheFinished(id))
+        try await waitForCacheDownloads(cacheService, archiveId: id)
+        await receiveCompletionAfterDownloads(store, clock: clock, archiveId: id)
+        await retryTask.finish()
+        XCTAssertEqual(requests.withLock { $0 }, ["/cache-relaunch/2"])
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("1.jpg")), good)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("2.jpg")), good)
+        XCTAssertTrue(store.state.downloads.isEmpty)
+        XCTAssertEqual(try database.readCache(id)?.cached, true)
     }
 
     func testTankoubonCachingUsesGlobalPageNumbersForUnderlyingArchives() async throws {
@@ -646,6 +668,56 @@ extension CacheDownloadTests {
         XCTAssertTrue(recorder.errorMessages.isEmpty)
         XCTAssertEqual(try database.readCache(id)?.cached, true)
     }
+
+    @MainActor
+    func testRetryWithCorruptPageWaitsForActiveDownloadAndStaysFailedOnError() async throws {
+        let id = "cacheRetryCorrupt-" + UUID().uuidString
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try cacheTestImageData().write(to: folder.appendingPathComponent("1.jpg"))
+        try Data("error".utf8).write(to: folder.appendingPathComponent("2.img"))
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let allowPage2 = DispatchSemaphore(value: 0)
+        defer { allowPage2.signal() }
+        let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+        stub(condition: isHost("localhost") && isPath("/api/archives/\(id)/files") && isMethodGET()) { @Sendable _ in
+            HTTPStubsResponse(jsonObject: ["pages": ["./cache-retry-corrupt/1", "./cache-retry-corrupt/2"]],
+                              statusCode: 200, headers: ["Content-Type": "application/json"])
+        }
+        stub(condition: isHost("localhost") && pathStartsWith("/cache-retry-corrupt/")) { @Sendable request in
+            requests.withLock { $0.append(request.url!.path) }
+            startedContinuation.yield()
+            _ = allowPage2.wait(timeout: .now() + 5)
+            return HTTPStubsResponse(data: Data(), statusCode: 500, headers: nil)
+        }
+        let database = try AppDatabase(DatabaseQueue())
+        var cache = cacheTestRecord(id: id)
+        try database.saveCache(&cache)
+        let service = Self.makeService(), cacheService = Self.makeCacheService(for: service), clock = TestClock()
+        let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
+            $0.appDatabase = database; $0.lanraragiService = service
+            $0.cacheDownloadService = cacheService; $0.continuousClock = clock
+        }
+        store.timeout = .seconds(5)
+        let retryTask = await store.send(.retryCache(id)) { $0.downloads[id]?.phase = .retrying }
+        await store.receive(.retryCacheFinished(id)) { $0.downloads[id]?.phase = .downloading }
+        for await _ in startedStream { break }
+        try await Task.sleep(for: .milliseconds(50))
+        await clock.advance(by: .seconds(2))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .downloading))
+        XCTAssertEqual(try database.readCache(id)?.cached, false)
+        allowPage2.signal()
+        try await waitForCacheDownloads(cacheService, archiveId: id)
+        await receiveActionAfterDownloads(store, clock: clock, action: .cacheDownloadFailed(id)) {
+            $0.downloads[id]?.phase = .failed
+        }
+        await retryTask.finish()
+        XCTAssertEqual(requests.withLock { $0 }, ["/cache-retry-corrupt/2"])
+        XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .failed))
+        XCTAssertEqual(try database.readCache(id)?.cached, false)
+    }
 }
 
 @MainActor
@@ -694,13 +766,28 @@ private func receiveCompletionAfterDownloads(
     archiveId: String,
     assert: ((inout CacheFeature.State) -> Void)? = nil
 ) async {
+    await receiveActionAfterDownloads(
+        store,
+        clock: clock,
+        action: .removeItemFromDownloading(archiveId),
+        assert: assert
+    )
+}
+
+@MainActor
+private func receiveActionAfterDownloads(
+    _ store: TestStoreOf<CacheFeature>,
+    clock: TestClock<Duration>,
+    action: CacheFeature.Action,
+    assert: ((inout CacheFeature.State) -> Void)? = nil
+) async {
     let ticker = Task {
         while !Task.isCancelled {
             await clock.advance(by: .seconds(2))
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
-    await store.receive(.removeItemFromDownloading(archiveId), assert: assert)
+    await store.receive(action, assert: assert)
     ticker.cancel()
     await ticker.value
 }
@@ -798,3 +885,5 @@ private func readerArchiveIDs(from cacheState: CacheFeature.State, openArchiveId
     guard let readerID = path.ids.last, case let .reader(readerState) = path[id: readerID] else { return [] }
     return Array(readerState.allArchives.ids)
 }
+
+// swiftlint:enable file_length
