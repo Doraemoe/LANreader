@@ -216,6 +216,7 @@ import ComposableArchitecture
             try await finalizeSettledDownload(
                 id: id,
                 download: download,
+                cacheFolder: cacheFolder,
                 downloadedPages: downloadedPages,
                 send: send
             )
@@ -235,13 +236,12 @@ import ComposableArchitecture
     private func finalizeSettledDownload(
         id: String,
         download: DownloadState,
+        cacheFolder: URL,
         downloadedPages: Int,
         send: Send<Action>
     ) async throws {
         var resolvedPages = downloadedPages
         if downloadedPages == download.total && download.total > 0 {
-            let cacheFolder = PageStorage.cachePath!
-                .appendingPathComponent(id, conformingTo: .folder)
             resolvedPages = imageService.validStoredPageNumbers(
                 folderUrl: cacheFolder, totalPages: download.total
             ).count
