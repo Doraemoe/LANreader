@@ -181,29 +181,15 @@ import ComposableArchitecture
             while !inProgress.isEmpty {
                 let activeIDs = await cacheDownloadService.activeCacheDownloadIDs()
                 for (id, download) in inProgress {
-                    let cacheFolder = PageStorage.cachePath!
-                        .appendingPathComponent(id, conformingTo: .folder)
-                    let downloadedPages = imageService.storedPageNumbers(
-                        folderUrl: cacheFolder, totalPages: download.total
-                    ).count
-                    if downloadedPages == download.total && download.total > 0 {
-                        do {
-                            _ = try database.updateCached(id)
-                            await send(.removeItemFromDownloading(id))
-                        } catch {
-                            await send(.cacheDownloadFailed(id))
-                            await notificationBanner.showError(error.localizedDescription)
-                        }
+                    if let updated = try await pollDownload(
+                        id: id,
+                        download: download,
+                        isActive: activeIDs.contains(id),
+                        send: send
+                    ) {
+                        inProgress[id] = updated
+                    } else {
                         inProgress.removeValue(forKey: id)
-                        continue
-                    }
-                    if downloadedPages != download.current {
-                        inProgress[id]?.current = downloadedPages
-                        await send(.updateProgressInDownloading(id, downloadedPages))
-                    }
-                    if !activeIDs.contains(id) {
-                        inProgress.removeValue(forKey: id)
-                        await send(.cacheDownloadFailed(id))
                     }
                 }
                 guard !inProgress.isEmpty else {
@@ -213,6 +199,68 @@ import ComposableArchitecture
             }
         }
         .cancellable(id: CancelID.progressPolling, cancelInFlight: true)
+    }
+
+    private func pollDownload(
+        id: String,
+        download: DownloadState,
+        isActive: Bool,
+        send: Send<Action>
+    ) async throws -> DownloadState? {
+        let cacheFolder = PageStorage.cachePath!
+            .appendingPathComponent(id, conformingTo: .folder)
+        let downloadedPages = imageService.storedPageNumbers(
+            folderUrl: cacheFolder, totalPages: download.total
+        ).count
+        if !isActive {
+            try await finalizeSettledDownload(
+                id: id,
+                download: download,
+                cacheFolder: cacheFolder,
+                downloadedPages: downloadedPages,
+                send: send
+            )
+            return nil
+        }
+
+        // Cap active progress below total so retrying over a corrupt file does not jump to N/N before settling.
+        let activeProgress = min(downloadedPages, max(download.total - 1, 0))
+        var updated = download
+        if activeProgress != download.current {
+            updated.current = activeProgress
+            await send(.updateProgressInDownloading(id, activeProgress))
+        }
+        return updated
+    }
+
+    private func finalizeSettledDownload(
+        id: String,
+        download: DownloadState,
+        cacheFolder: URL,
+        downloadedPages: Int,
+        send: Send<Action>
+    ) async throws {
+        var resolvedPages = downloadedPages
+        if downloadedPages == download.total && download.total > 0 {
+            resolvedPages = imageService.validStoredPageNumbers(
+                folderUrl: cacheFolder, totalPages: download.total
+            ).count
+            try Task.checkCancellation()
+            if resolvedPages == download.total {
+                do {
+                    _ = try database.updateCached(id)
+                    await send(.removeItemFromDownloading(id))
+                } catch {
+                    await send(.cacheDownloadFailed(id))
+                    await notificationBanner.showError(error.localizedDescription)
+                }
+                return
+            }
+        }
+        if resolvedPages != download.current {
+            await send(.updateProgressInDownloading(id, resolvedPages))
+        }
+        await send(.cacheDownloadFailed(id))
     }
 }
 
