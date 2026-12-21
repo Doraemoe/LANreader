@@ -40,6 +40,7 @@ import Logging
         case retryCacheFailed(String, String)
         case removeCache(String)
         case removeCacheSucceeded(String)
+        case removeCacheFailed(String)
         case toggleSelectionMode
         case toggleSelection(String)
         case removeSelected
@@ -73,11 +74,15 @@ import Logging
                 return .none
             case .removeSelected:
                 let selected = state.selected.sorted()
-                return .run { send in
-                    for id in selected {
-                        await removeCache(id: id, send: send)
-                    }
-                }
+                return .merge(
+                    selected.map { .cancel(id: CancelID.retry($0)) } + [
+                        .run { send in
+                            for id in selected {
+                                await removeCache(id: id, send: send)
+                            }
+                        }
+                    ]
+                )
             case .load:
                 guard let allCaches = try? database.readAllCached() else {
                     return .cancel(id: CancelID.progressPolling)
@@ -156,9 +161,12 @@ import Logging
                     await notificationBanner.showError(message)
                 }
             case let .removeCache(id):
-                return .run { send in
-                    await removeCache(id: id, send: send)
-                }
+                return .merge(
+                    .cancel(id: CancelID.retry(id)),
+                    .run { send in
+                        await removeCache(id: id, send: send)
+                    }
+                )
             case let .removeCacheSucceeded(id):
                 state.archives.remove(id: id)
                 state.selected.remove(id)
@@ -167,6 +175,11 @@ import Logging
                     .cancel(id: CancelID.retry(id)),
                     progressPollingEffect(state.pollableDownloads)
                 )
+            case let .removeCacheFailed(id):
+                if state.downloads[id]?.phase == .retrying {
+                    state.downloads[id]?.phase = .failed
+                }
+                return .none
             default:
                 return .none
             }
@@ -274,12 +287,14 @@ import Logging
                 database: database
             )
             guard deleted else {
+                await send(.removeCacheFailed(id))
                 await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
                 return
             }
             await send(.removeCacheSucceeded(id))
         } catch {
             logger.error("failed to remove archive cache, id=\(id) \(error)")
+            await send(.removeCacheFailed(id))
             await notificationBanner.showError(error.localizedDescription)
         }
     }

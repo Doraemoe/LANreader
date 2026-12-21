@@ -733,6 +733,7 @@ extension CacheDownloadTests {
         store.dependencies.notificationBanner = recorder.client
 
         await store.send(.removeCache(fixture.id))
+        await store.receive(.removeCacheFailed(fixture.id))
         await store.finish()
 
         XCTAssertNotNil(store.state.archives[id: fixture.id])
@@ -753,6 +754,7 @@ extension CacheDownloadTests {
         store.dependencies.notificationBanner = recorder.client
 
         await store.send(.removeCache(fixture.id))
+        await store.receive(.removeCacheFailed(fixture.id))
         await store.finish()
 
         XCTAssertNotNil(store.state.archives[id: fixture.id])
@@ -880,6 +882,137 @@ extension CacheDownloadTests {
         await store.finish()
 
         try await fixture.verifyRemovedWithoutRecreation()
+    }
+
+    @MainActor
+    func testRemovingRetryingCacheAfterExistCheckCancelsRetryWithoutRecreatingFiles() async throws {
+        let id = "cacheRemoveRetrying-\(UUID().uuidString)"
+        let folder = PageStorage.cachePath!.appendingPathComponent(id)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pageRequests = OSAllocatedUnfairLock(initialState: 0)
+        stubRetryPageRequests(archiveID: id, pathPrefix: "/cache-remove-retrying/", count: pageRequests)
+        let database = try AppDatabase(DatabaseQueue())
+        var record = cacheTestRecord(id: id)
+        try database.saveCache(&record)
+        let gate = ConnectionGate(connection: testConnection)
+        defer { gate.resume() }
+        let cacheService = CacheDownloadService(
+            connectionProvider: { await gate.wait() },
+            sessionConfiguration: .ephemeral
+        )
+        let store = TestStore(initialState: failedCacheState(id: id)) { CacheFeature() } withDependencies: {
+            $0.appDatabase = database; $0.lanraragiService = Self.makeService()
+            $0.cacheDownloadService = cacheService; $0.continuousClock = TestClock()
+        }
+        store.timeout = .seconds(5)
+
+        let retryTask = await store.send(.retryCache(id)) { $0.downloads[id]?.phase = .retrying }
+        await gate.waitUntilEntered()
+        await store.send(.removeCache(id))
+        await store.receive(.removeCacheSucceeded(id)) { $0.downloads.removeValue(forKey: id) }
+        gate.resume()
+        await retryTask.finish()
+        await store.finish()
+
+        XCTAssertNil(try database.readCache(id))
+        XCTAssertEqual(pageRequests.withLock { $0 }, 0)
+        let activeIDs = await cacheService.activeCacheDownloadIDs()
+        XCTAssertFalse(activeIDs.contains(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    @MainActor
+    func testFailedRemovalOfRetryingCacheRestoresFailedPhaseAndPreservesFiles() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheRemoveRetryFail")
+        defer { fixture.cleanUp() }
+        try fixture.blockDatabaseDeletion()
+        let allowFiles = stubRetryExtraction(
+            archiveID: fixture.id, pathPrefix: "/cache-remove-retry-fail/", imageData: fixture.imageData
+        )
+        defer { allowFiles.signal() }
+        let recorder = NotificationBannerRecorder()
+        var state = failedCacheState(id: fixture.id)
+        state.archives = [GridFeature.State(archive: Shared(value: cacheTestRecord(id: fixture.id).toArchiveItem()),
+                                            cached: true)]
+        let store = TestStore(initialState: state) { CacheFeature() } withDependencies: {
+            $0.appDatabase = fixture.database; $0.lanraragiService = Self.makeService()
+            $0.cacheDownloadService = fixture.cacheService; $0.continuousClock = TestClock()
+            $0.notificationBanner = recorder.client
+        }
+        store.timeout = .seconds(5)
+
+        let retryTask = await store.send(.retryCache(fixture.id)) { $0.downloads[fixture.id]?.phase = .retrying }
+        await store.send(.removeCache(fixture.id))
+        await store.receive(.removeCacheFailed(fixture.id)) { $0.downloads[fixture.id]?.phase = .failed }
+        allowFiles.signal()
+        await retryTask.finish()
+        await store.finish()
+
+        XCTAssertEqual(store.state.downloads[fixture.id]?.phase, .failed)
+        XCTAssertNotNil(try fixture.database.readCache(fixture.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.folder.appendingPathComponent("1.jpg").path))
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
+    }
+}
+
+private final class ConnectionGate: @unchecked Sendable {
+    private let connection: ServerConnection
+    private let enteredStream: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+    private let continuation = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+    private let resumed = OSAllocatedUnfairLock(initialState: false)
+
+    init(connection: ServerConnection) {
+        self.connection = connection
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        enteredStream = stream
+        enteredContinuation = continuation
+    }
+
+    func wait() async -> ServerConnection {
+        if resumed.withLock({ $0 }) { return connection }
+        await withCheckedContinuation { cont in
+            let shouldResume = resumed.withLock { already -> Bool in
+                if already { return true }
+                continuation.withLock { $0 = cont }
+                return false
+            }
+            if shouldResume {
+                cont.resume()
+            } else {
+                enteredContinuation.yield()
+            }
+        }
+        return connection
+    }
+
+    func waitUntilEntered() async {
+        for await _ in enteredStream { break }
+    }
+
+    func resume() {
+        let pending = resumed.withLock { already -> CheckedContinuation<Void, Never>? in
+            already = true
+            return continuation.withLock { value in
+                let current = value
+                value = nil
+                return current
+            }
+        }
+        pending?.resume()
+        enteredContinuation.finish()
+    }
+}
+
+private func stubRetryPageRequests(archiveID: String, pathPrefix: String, count: OSAllocatedUnfairLock<Int>) {
+    let data = cacheTestImageData()
+    stub(condition: isHost("localhost") && isPath("/api/archives/\(archiveID)/files") && isMethodGET()) { @Sendable _ in
+        HTTPStubsResponse(jsonObject: ["pages": [".\(pathPrefix)1", ".\(pathPrefix)2"]],
+                          statusCode: 200, headers: ["Content-Type": "application/json"])
+    }
+    stub(condition: isHost("localhost") && pathStartsWith(pathPrefix)) { @Sendable _ in
+        count.withLock { $0 += 1 }
+        return HTTPStubsResponse(data: data, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
     }
 }
 
