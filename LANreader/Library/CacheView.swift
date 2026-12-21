@@ -1,7 +1,10 @@
 import SwiftUI
 import ComposableArchitecture
+import Logging
 
 @Reducer public struct CacheFeature: Sendable {
+    private let logger = Logger(label: "CacheFeature")
+
     public struct DownloadState: Equatable, Sendable {
         public enum Phase: Equatable, Sendable {
             case downloading
@@ -36,6 +39,8 @@ import ComposableArchitecture
         case retryCacheFinished(String)
         case retryCacheFailed(String, String)
         case removeCache(String)
+        case removeCacheSucceeded(String)
+        case removeCacheFailed(String)
         case toggleSelectionMode
         case toggleSelection(String)
         case removeSelected
@@ -69,11 +74,15 @@ import ComposableArchitecture
                 return .none
             case .removeSelected:
                 let selected = state.selected.sorted()
-                return .run { send in
-                    for id in selected {
-                        await send(.removeCache(id))
-                    }
-                }
+                return .merge(
+                    selected.map { .cancel(id: CancelID.retry($0)) } + [
+                        .run { send in
+                            for id in selected {
+                                await removeCache(id: id, send: send)
+                            }
+                        }
+                    ]
+                )
             case .load:
                 guard let allCaches = try? database.readAllCached() else {
                     return .cancel(id: CancelID.progressPolling)
@@ -132,6 +141,9 @@ import ComposableArchitecture
                         await send(.retryCacheFailed(id, String(localized: "error.page.empty")))
                         return
                     }
+                    guard try database.existCache(id) else {
+                        return
+                    }
                     try await cacheDownloadService.cachePages(archiveId: id, pages: extraction.pages)
                     await send(.retryCacheFinished(id))
                 } catch: { error, send in
@@ -149,20 +161,25 @@ import ComposableArchitecture
                     await notificationBanner.showError(message)
                 }
             case let .removeCache(id):
-                let deleted = try? database.deleteCache(id)
-                if deleted != true {
-                    return .run { _ in
-                        await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
+                return .merge(
+                    .cancel(id: CancelID.retry(id)),
+                    .run { send in
+                        await removeCache(id: id, send: send)
                     }
-                }
+                )
+            case let .removeCacheSucceeded(id):
                 state.archives.remove(id: id)
                 state.selected.remove(id)
                 state.downloads.removeValue(forKey: id)
                 return .merge(
                     .cancel(id: CancelID.retry(id)),
-                    .run { _ in await cacheDownloadService.removeCachedPages(archiveId: id) },
                     progressPollingEffect(state.pollableDownloads)
                 )
+            case let .removeCacheFailed(id):
+                if state.downloads[id]?.phase == .retrying {
+                    state.downloads[id]?.phase = .failed
+                }
+                return .none
             default:
                 return .none
             }
@@ -261,6 +278,25 @@ import ComposableArchitecture
             await send(.updateProgressInDownloading(id, resolvedPages))
         }
         await send(.cacheDownloadFailed(id))
+    }
+
+    private func removeCache(id: String, send: Send<Action>) async {
+        do {
+            let deleted = try await cacheDownloadService.removeCachedArchive(
+                archiveId: id,
+                database: database
+            )
+            guard deleted else {
+                await send(.removeCacheFailed(id))
+                await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
+                return
+            }
+            await send(.removeCacheSucceeded(id))
+        } catch {
+            logger.error("failed to remove archive cache, id=\(id) \(error)")
+            await send(.removeCacheFailed(id))
+            await notificationBanner.showError(error.localizedDescription)
+        }
     }
 }
 

@@ -136,7 +136,10 @@ import GRDBQuery
                 switch state.target {
                 case .cache:
                     return .run { [id = state.archive.id] send in
-                        let deleted = try database.deleteCache(id)
+                        let deleted = try await cacheDownloadService.removeCachedArchive(
+                            archiveId: id,
+                            database: database
+                        )
                         guard deleted else {
                             await send(.deleteFailed)
                             await notificationBanner.showError(
@@ -144,7 +147,6 @@ import GRDBQuery
                             )
                             return
                         }
-                        await cacheDownloadService.removeCachedPages(archiveId: id)
                         await send(.deleteSuccess)
                     } catch: { [id = state.archive.id] error, send in
                         logger.error("failed to remove archive cache, id=\(id) \(error)")
@@ -168,9 +170,7 @@ import GRDBQuery
                 }
             case .loadCategory:
                 return .run { send in
-                    let categories = try await service.retrieveCategories()
-                    let items = categories.map { $0.toCategoryItem() }
-                        .sorted { $0.pinned == "1" && $1.pinned != "1" }
+                    let items = try await service.retrieveCategoryItems()
                     await send(.populateCategory(items))
                 } catch: { error, _ in
                     logger.error("failed to load category. \(error)")

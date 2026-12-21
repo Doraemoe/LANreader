@@ -16,6 +16,7 @@ actor CacheDownloadService {
     private var urlSession: URLSession?
     private var urlSessionDelegate: CacheDownloadSessionDelegate?
     private var queuingCacheIDs: Set<String> = []
+    private var removingCacheCounts: [String: Int] = [:]
 
     init(
         connectionProvider: @escaping @Sendable () async -> ServerConnection,
@@ -53,12 +54,14 @@ actor CacheDownloadService {
     }
 
     func cachePages(archiveId: String, pages: [ReaderExtractedPage]) async throws {
+        guard removingCacheCounts[archiveId] == nil else { return }
         guard queuingCacheIDs.insert(archiveId).inserted else { return }
         defer { queuingCacheIDs.remove(archiveId) }
         let tasks = await getURLSession().allTasks
         let connection = await connectionProvider()
         try Task.checkCancellation()
-        guard queuingCacheIDs.contains(archiveId) else { return }
+        guard removingCacheCounts[archiveId] == nil,
+              queuingCacheIDs.contains(archiveId) else { return }
         urlSessionDelegate?.resumeDownloads(archiveId: archiveId)
         let activePages = Set(tasks.compactMap { task -> Int? in
             guard task.state != .completed,
@@ -96,7 +99,23 @@ actor CacheDownloadService {
         try await cachePages(archiveId: archive.id, pages: pages)
     }
 
+    nonisolated func removeCachedArchive(
+        archiveId: String,
+        database: AppDatabase
+    ) async throws -> Bool {
+        guard try database.deleteCache(archiveId) else {
+            return false
+        }
+        await removeCachedPages(archiveId: archiveId)
+        return true
+    }
+
     func removeCachedPages(archiveId: String) async {
+        removingCacheCounts[archiveId, default: 0] += 1
+        defer {
+            let remaining = (removingCacheCounts[archiveId] ?? 1) - 1
+            removingCacheCounts[archiveId] = remaining > 0 ? remaining : nil
+        }
         queuingCacheIDs.remove(archiveId)
         let session = getURLSession()
         urlSessionDelegate?.discardDownloads(archiveId: archiveId)

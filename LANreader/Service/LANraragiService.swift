@@ -584,6 +584,12 @@ extension LANraragiService {
             dateAdded: nil
         )
     }
+
+    func retrieveCategoryItems() async throws -> [CategoryItem] {
+        try await retrieveCategories()
+            .map { $0.toCategoryItem() }
+            .sorted { $0.pinned == "1" && $1.pinned != "1" }
+    }
 }
 
 final class AuthInterceptor: RequestInterceptor, Sendable {
