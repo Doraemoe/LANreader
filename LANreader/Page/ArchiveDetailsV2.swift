@@ -136,7 +136,10 @@ import GRDBQuery
                 switch state.target {
                 case .cache:
                     return .run { [id = state.archive.id] send in
-                        let deleted = try database.deleteCache(id)
+                        let deleted = try await cacheDownloadService.removeCachedArchive(
+                            archiveId: id,
+                            database: database
+                        )
                         guard deleted else {
                             await send(.deleteFailed)
                             await notificationBanner.showError(
@@ -144,7 +147,6 @@ import GRDBQuery
                             )
                             return
                         }
-                        await cacheDownloadService.removeCachedPages(archiveId: id)
                         await send(.deleteSuccess)
                     } catch: { [id = state.archive.id] error, send in
                         logger.error("failed to remove archive cache, id=\(id) \(error)")

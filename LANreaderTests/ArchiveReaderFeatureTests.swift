@@ -1921,7 +1921,12 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
             CacheFeature()
         } withDependencies: {
             $0.appDatabase = database
+            $0.cacheDownloadService = CacheDownloadService(
+                connectionProvider: { ServerConnection() },
+                sessionConfiguration: .ephemeral
+            )
         }
+        store.timeout = .seconds(5)
         await store.send(.toggleSelectionMode) { $0.isSelecting = true }
         await store.send(.toggleSelection(ids[0])) { $0.selected = [ids[0]] }
         await store.send(.toggleSelection(ids[1])) { $0.selected = [ids[0], ids[1]] }
@@ -1929,7 +1934,7 @@ final class ArchiveReaderFeatureTests: LANreaderTestCase {
         await store.send(.toggleSelection(ids[2])) { $0.selected = [ids[0], ids[2]] }
         await store.send(.removeSelected)
         for id in [ids[0], ids[2]] {
-            await store.receive(.removeCache(id)) {
+            await store.receive(.removeCacheSucceeded(id)) {
                 $0.archives.remove(id: id)
                 $0.selected.remove(id)
             }

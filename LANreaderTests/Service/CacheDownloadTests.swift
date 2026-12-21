@@ -496,7 +496,8 @@ final class CacheDownloadTests: LANreaderTestCase {
         store.timeout = .seconds(5)
         store.exhaustivity = .off
 
-        await store.send(.removeCache(id)) { $0.downloads.removeValue(forKey: id) }
+        await store.send(.removeCache(id))
+        await store.receive(.removeCacheSucceeded(id)) { $0.downloads.removeValue(forKey: id) }
         await store.finish()
         try await waitForCacheDownloads(cacheService, archiveId: id)
         try await Task.sleep(for: .milliseconds(500))
@@ -619,7 +620,8 @@ extension CacheDownloadTests {
         XCTAssertEqual(store.state.downloads[retryingID]?.phase, .retrying)
         XCTAssertEqual(readerArchiveIDs(from: store.state, openArchiveId: readyID), [readyID])
 
-        await store.send(.removeCache(failedID)).finish()
+        await store.send(.removeCache(failedID))
+        await store.receive(.removeCacheSucceeded(failedID))
         XCTAssertNil(store.state.archives[id: failedID])
         XCTAssertNil(store.state.downloads[failedID])
         XCTAssertNil(try fixture.database.readCache(failedID))
@@ -717,6 +719,322 @@ extension CacheDownloadTests {
         XCTAssertEqual(requests.withLock { $0 }, ["/cache-retry-corrupt/2"])
         XCTAssertEqual(store.state.downloads[id], CacheFeature.DownloadState(current: 1, total: 2, phase: .failed))
         XCTAssertEqual(try database.readCache(id)?.cached, false)
+    }
+}
+
+extension CacheDownloadTests {
+    @MainActor
+    func testCacheFeatureRemoveFailsOnMissingRowPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelListMissing", saveRecord: false)
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-list-missing/")
+        let store = makeCacheDeleteStore(fixture: fixture)
+        let recorder = NotificationBannerRecorder()
+        store.dependencies.notificationBanner = recorder.client
+
+        await store.send(.removeCache(fixture.id))
+        await store.finish()
+
+        XCTAssertNotNil(store.state.archives[id: fixture.id])
+        XCTAssertEqual(store.state.selected, [fixture.id])
+        XCTAssertNotNil(store.state.downloads[fixture.id])
+        XCTAssertEqual(recorder.errorMessages, [String(localized: "archive.cache.remove.failed")])
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testCacheFeatureRemoveFailsOnDatabaseErrorPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelListThrow")
+        defer { fixture.cleanUp() }
+        try fixture.blockDatabaseDeletion()
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-list-throw/")
+        let store = makeCacheDeleteStore(fixture: fixture)
+        let recorder = NotificationBannerRecorder()
+        store.dependencies.notificationBanner = recorder.client
+
+        await store.send(.removeCache(fixture.id))
+        await store.finish()
+
+        XCTAssertNotNil(store.state.archives[id: fixture.id])
+        XCTAssertEqual(store.state.selected, [fixture.id])
+        XCTAssertNotNil(store.state.downloads[fixture.id])
+        XCTAssertNotNil(try fixture.database.readCache(fixture.id))
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testCacheFeatureRemoveSuccessCancelsActiveDownloadWithoutRecreation() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelListOK")
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-list-ok/")
+        let store = makeCacheDeleteStore(fixture: fixture)
+
+        await store.send(.removeCache(fixture.id))
+        await store.receive(.removeCacheSucceeded(fixture.id)) {
+            $0.archives.remove(id: fixture.id)
+            $0.selected.remove(fixture.id)
+            $0.downloads.removeValue(forKey: fixture.id)
+        }
+        await store.finish()
+
+        try await fixture.verifyRemovedWithoutRecreation()
+    }
+
+    @MainActor
+    func testReaderRemoveCacheFailsOnMissingRowPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelReaderMissing", saveRecord: false)
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-reader-missing/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeReaderDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.removeCache)
+        await store.send(.alert(.presented(.confirmDelete)))
+        await store.receive(\.toggleControlUi)
+        await store.finish()
+
+        XCTAssertEqual(recorder.errorMessages, [String(localized: "archive.cache.remove.failed")])
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testReaderRemoveCacheFailsOnDatabaseErrorPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelReaderThrow")
+        defer { fixture.cleanUp() }
+        try fixture.blockDatabaseDeletion()
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-reader-throw/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeReaderDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.removeCache)
+        await store.send(.alert(.presented(.confirmDelete)))
+        await store.receive(\.toggleControlUi)
+        await store.finish()
+
+        XCTAssertNotNil(try fixture.database.readCache(fixture.id))
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testReaderRemoveCacheSuccessCancelsActiveDownloadWithoutRecreation() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelReaderOK")
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-reader-ok/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeReaderDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.removeCache)
+        await store.send(.alert(.presented(.confirmDelete)))
+        await store.receive(\.removeCacheSuccess)
+        await store.finish()
+
+        try await fixture.verifyRemovedWithoutRecreation()
+    }
+
+    @MainActor
+    func testDetailsRemoveCacheFailsOnMissingRowPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelDetailsMissing", saveRecord: false)
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-details-missing/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeDetailsDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.confirmDelete) { $0.loading = true }
+        await store.receive(.deleteFailed) { $0.loading = false }
+        await store.finish()
+
+        XCTAssertEqual(recorder.errorMessages, [String(localized: "archive.cache.remove.failed")])
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testDetailsRemoveCacheFailsOnDatabaseErrorPreservingFilesAndDownload() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelDetailsThrow")
+        defer { fixture.cleanUp() }
+        try fixture.blockDatabaseDeletion()
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-details-throw/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeDetailsDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.confirmDelete) { $0.loading = true }
+        await store.receive(.deleteFailed) { $0.loading = false }
+        await store.finish()
+
+        XCTAssertNotNil(try fixture.database.readCache(fixture.id))
+        XCTAssertFalse(recorder.errorMessages.isEmpty)
+        try await fixture.verifyPreservedAfterFailure()
+    }
+
+    @MainActor
+    func testDetailsRemoveCacheSuccessCancelsActiveDownloadWithoutRecreation() async throws {
+        let fixture = try CacheDeletionFixture(prefix: "cacheDelDetailsOK")
+        defer { fixture.cleanUp() }
+        try await fixture.startBlockedDownload(pathPrefix: "/cache-del-details-ok/")
+        let recorder = NotificationBannerRecorder()
+        let store = makeDetailsDeleteStore(fixture: fixture, recorder: recorder)
+
+        await store.send(.confirmDelete) { $0.loading = true }
+        await store.receive(.deleteSuccess) { $0.loading = false }
+        await store.finish()
+
+        try await fixture.verifyRemovedWithoutRecreation()
+    }
+}
+
+@MainActor
+private func makeCacheDeleteStore(fixture: CacheDeletionFixture) -> TestStoreOf<CacheFeature> {
+    let archive = cacheTestRecord(id: fixture.id).toArchiveItem()
+    var state = CacheFeature.State()
+    state.archives = [GridFeature.State(archive: Shared(value: archive), cached: true)]
+    state.selected = [fixture.id]
+    state.downloads[fixture.id] = CacheFeature.DownloadState(current: 1, total: 2)
+    let store = TestStore(initialState: state) { CacheFeature() } withDependencies: {
+        $0.appDatabase = fixture.database
+        $0.cacheDownloadService = fixture.cacheService
+        $0.continuousClock = TestClock()
+    }
+    store.timeout = .seconds(5)
+    return store
+}
+
+@MainActor
+private func makeReaderDeleteStore(
+    fixture: CacheDeletionFixture,
+    recorder: NotificationBannerRecorder
+) -> TestStoreOf<ArchiveReaderFeature> {
+    let archive = cacheTestRecord(id: fixture.id).toArchiveItem()
+    let state = withDependencies {
+        $0.appDatabase = fixture.database
+    } operation: {
+        ArchiveReaderFeature.State(
+            currentArchiveId: fixture.id,
+            allArchives: [Shared(value: archive)],
+            cached: true
+        )
+    }
+    let store = TestStore(initialState: state) { ArchiveReaderFeature() } withDependencies: {
+        $0.appDatabase = fixture.database
+        $0.cacheDownloadService = fixture.cacheService
+        $0.notificationBanner = recorder.client
+    }
+    store.timeout = .seconds(5)
+    store.exhaustivity = .off
+    return store
+}
+
+@MainActor
+private func makeDetailsDeleteStore(
+    fixture: CacheDeletionFixture,
+    recorder: NotificationBannerRecorder
+) -> TestStoreOf<ArchiveDetailsFeature> {
+    let archive = cacheTestRecord(id: fixture.id).toArchiveItem()
+    let state = ArchiveDetailsFeature.State(archive: Shared(value: archive), target: .cache)
+    let store = TestStore(initialState: state) { ArchiveDetailsFeature() } withDependencies: {
+        $0.appDatabase = fixture.database
+        $0.cacheDownloadService = fixture.cacheService
+        $0.notificationBanner = recorder.client
+    }
+    store.timeout = .seconds(5)
+    return store
+}
+
+private final class CacheDeletionFixture: @unchecked Sendable {
+    let id: String
+    let folder: URL
+    let dbQueue: DatabaseQueue
+    let database: AppDatabase
+    let cacheService: CacheDownloadService
+    let imageData: Data
+    let startedStream: AsyncStream<Void>
+    private let allowDownload = DispatchSemaphore(value: 0)
+    private let released = OSAllocatedUnfairLock(initialState: false)
+    private let startedContinuation: AsyncStream<Void>.Continuation
+
+    init(prefix: String, saveRecord: Bool = true) throws {
+        id = "\(prefix)-\(UUID().uuidString)"
+        folder = PageStorage.cachePath!.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        imageData = cacheTestImageData()
+        try imageData.write(to: folder.appendingPathComponent("1.jpg"))
+        dbQueue = try DatabaseQueue()
+        database = try AppDatabase(dbQueue)
+        if saveRecord {
+            var record = cacheTestRecord(id: id)
+            try database.saveCache(&record)
+        }
+        cacheService = CacheDownloadService(
+            connectionProvider: { ServerConnection(url: TestServer.url, apiKey: TestServer.apiKey) },
+            sessionConfiguration: .ephemeral
+        )
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        startedStream = stream
+        startedContinuation = continuation
+    }
+
+    func startBlockedDownload(pathPrefix: String) async throws {
+        let data = imageData
+        let semaphore = allowDownload
+        let continuation = startedContinuation
+        stub(condition: isHost("localhost") && pathStartsWith(pathPrefix)) { @Sendable _ in
+            continuation.yield()
+            _ = semaphore.wait(timeout: .now() + 5)
+            return HTTPStubsResponse(data: data, statusCode: 200, headers: ["Content-Type": "image/jpeg"])
+        }
+        try await cacheService.cachePages(
+            archiveId: id,
+            pages: cacheTestPages(id: id, pathPrefix: pathPrefix, count: 2)
+        )
+        for await _ in startedStream { break }
+    }
+
+    func blockDatabaseDeletion() throws {
+        try dbQueue.write { database in
+            try database.execute(sql: """
+                CREATE TRIGGER block_archive_cache_delete
+                BEFORE DELETE ON archiveCache
+                BEGIN
+                    SELECT RAISE(ABORT, 'delete blocked');
+                END
+                """)
+        }
+    }
+
+    func releaseDownload() {
+        let shouldSignal = released.withLock { already -> Bool in
+            guard !already else { return false }
+            already = true
+            return true
+        }
+        if shouldSignal {
+            allowDownload.signal()
+        }
+    }
+
+    func verifyPreservedAfterFailure() async throws {
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("1.jpg").path))
+        let activeIDs = await cacheService.activeCacheDownloadIDs()
+        XCTAssertTrue(activeIDs.contains(id))
+        releaseDownload()
+        try await waitForCacheDownloads(cacheService, archiveId: id)
+        XCTAssertEqual(ImageService.shared.validStoredPageNumbers(folderUrl: folder, totalPages: 2), [1, 2])
+    }
+
+    func verifyRemovedWithoutRecreation() async throws {
+        XCTAssertNil(try database.readCache(id))
+        releaseDownload()
+        try await waitForCacheDownloads(cacheService, archiveId: id)
+        try await Task.sleep(for: .milliseconds(100))
+        let activeIDs = await cacheService.activeCacheDownloadIDs()
+        XCTAssertFalse(activeIDs.contains(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func cleanUp() {
+        startedContinuation.finish()
+        releaseDownload()
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 

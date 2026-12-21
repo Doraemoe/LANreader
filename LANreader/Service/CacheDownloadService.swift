@@ -96,6 +96,17 @@ actor CacheDownloadService {
         try await cachePages(archiveId: archive.id, pages: pages)
     }
 
+    nonisolated func removeCachedArchive(
+        archiveId: String,
+        database: AppDatabase
+    ) async throws -> Bool {
+        guard try database.deleteCache(archiveId) else {
+            return false
+        }
+        await removeCachedPages(archiveId: archiveId)
+        return true
+    }
+
     func removeCachedPages(archiveId: String) async {
         queuingCacheIDs.remove(archiveId)
         let session = getURLSession()

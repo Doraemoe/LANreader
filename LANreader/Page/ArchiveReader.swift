@@ -694,12 +694,14 @@ private extension ArchiveReaderFeature {
 
     func confirmCacheDelete(state: State) -> Effect<Action> {
         .run { [id = state.currentArchiveId] send in
-            let deleted = try database.deleteCache(id)
-            if deleted != true {
+            let deleted = try await cacheDownloadService.removeCachedArchive(
+                archiveId: id,
+                database: database
+            )
+            if !deleted {
                 await send(.toggleControlUi(false))
                 await notificationBanner.showError(String(localized: "archive.cache.remove.failed"))
             } else {
-                await cacheDownloadService.removeCachedPages(archiveId: id)
                 await send(.removeCacheSuccess)
             }
         } catch: { [id = state.currentArchiveId] error, send in
