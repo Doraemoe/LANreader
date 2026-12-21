@@ -168,9 +168,7 @@ import GRDBQuery
                 }
             case .loadCategory:
                 return .run { send in
-                    let categories = try await service.retrieveCategories()
-                    let items = categories.map { $0.toCategoryItem() }
-                        .sorted { $0.pinned == "1" && $1.pinned != "1" }
+                    let items = try await service.retrieveCategoryItems()
                     await send(.populateCategory(items))
                 } catch: { error, _ in
                     logger.error("failed to load category. \(error)")
