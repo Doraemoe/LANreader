@@ -598,6 +598,37 @@ final class ReaderSliderPreviewTests: LANreaderTestCase {
             XCTAssertNotNil(UIImage(contentsOfFile: previewPath))
         }
     }
+
+    /// A live Store restores dependencies on every send, so prefetch results must be sent from child tasks.
+    @MainActor
+    func testCachedStartPrefetchCompletesThroughLiveStore() async throws {
+        let id = "liveCachedSliderPreviewArchive"
+        let cacheFolder = PageStorage.cachePath!.appendingPathComponent(id, conformingTo: .folder)
+        let previewFolder = sliderPreviewURL(archiveId: id, pageNumber: 1).deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: cacheFolder)
+        try? FileManager.default.removeItem(at: previewFolder)
+        try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: cacheFolder)
+            try? FileManager.default.removeItem(at: previewFolder)
+        }
+        for page in 1...3 {
+            try makeCacheTestImageData().write(to: cacheFolder.appendingPathComponent("\(page).jpg"))
+        }
+        var state = ArchiveReaderFeature.State(currentArchiveId: id, allArchives: [], cached: true)
+        state.pages = IdentifiedArray(uniqueElements: makePreviewPages(count: 3, archiveId: id, cached: true))
+        let store = Store(initialState: state) { ArchiveReaderFeature() }
+
+        // No server is configured, so any request fails the test.
+        store.send(.sliderPreview(.startPrefetchIfNeeded))
+        await waitUntil(timeout: .seconds(5)) {
+            store.state.sliderPreview.previewStatus == [1: .stored, 2: .stored, 3: .stored]
+                && !store.state.sliderPreview.prefetchInFlight
+        }
+        for pageNumber in 1...3 {
+            XCTAssertNotNil(UIImage(contentsOfFile: sliderPreviewURL(archiveId: id, pageNumber: pageNumber).path))
+        }
+    }
 }
 
 private func makePreviewPages(
