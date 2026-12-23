@@ -426,27 +426,31 @@ private extension ArchiveReaderFeature {
         await withTaskGroup(of: (Int, SliderPreviewFetchResult?).self) { group in
             var nextIndex = min(limit, targets.count)
             for target in targets.prefix(nextIndex) {
-                addSliderPreviewPrefetchTask(to: &group, target: target, archiveId: archiveId, cached: cached)
+                addSliderPreviewPrefetchTask(
+                    to: &group,
+                    target: target,
+                    archiveId: archiveId,
+                    cached: cached,
+                    send: send
+                )
             }
 
             var constrained = false
-            while let (pageNumber, result) = await group.next() {
+            while let (_, result) = await group.next() {
                 guard !Task.isCancelled else {
                     group.cancelAll()
                     return
                 }
-                if let result {
-                    await send(.sliderPreview(.previewFetched(pageNumber: pageNumber, result)))
-                    if result == .networkConstrained {
-                        constrained = true
-                    }
+                if result == .networkConstrained {
+                    constrained = true
                 }
                 if !constrained, nextIndex < targets.count, !Task.isCancelled {
                     addSliderPreviewPrefetchTask(
                         to: &group,
                         target: targets[nextIndex],
                         archiveId: archiveId,
-                        cached: cached
+                        cached: cached,
+                        send: send
                     )
                     nextIndex += 1
                 }
@@ -460,7 +464,8 @@ private extension ArchiveReaderFeature {
         to group: inout TaskGroup<(Int, SliderPreviewFetchResult?)>,
         target: SliderPreviewTarget,
         archiveId: String,
-        cached: Bool
+        cached: Bool,
+        send: Send<Action>
     ) {
         group.addTask {
             let result = await fetchSliderPreviewResult(
@@ -469,6 +474,9 @@ private extension ArchiveReaderFeature {
                 cached: cached,
                 background: true
             )
+            if let result, !Task.isCancelled {
+                await send(.sliderPreview(.previewFetched(pageNumber: target.pageNumber, result)))
+            }
             return (target.pageNumber, result)
         }
     }
